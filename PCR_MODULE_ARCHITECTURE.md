@@ -44,8 +44,8 @@
 
 - `POST /api/edge/pcr-ingest`
   - Header: `X-Edge-Key`
-  - Body: `{ case_no, patient_uuid, reading }`
-  - Broadcasts `pcr:edge-vitals` via Socket.IO globally and to room channels:
+  - Body: `{ case_no, patient_uuid, reading }`. `case_no` or `patient_uuid` is required; a reading with neither is refused (400).
+  - Sends `pcr:edge-vitals` via Socket.IO only to the rooms of the matching report (spaces around the value and capitals are ignored):
     - `pcr:case:{case_no}`
     - `pcr:patient:{patient_uuid}`
 
@@ -67,6 +67,7 @@
 
 - Sanctum token automatically attached via existing `api.js` interceptor.
 - Edge ingest endpoint enforces shared `X-Edge-Key`.
+- The Socket.IO feed accepts only logged-in admins, responders and DOH officers.
 - Offline-first strategy:
   - If POST fails due to connectivity, payload queued in localStorage.
   - Queue auto-flush runs on startup and browser `online` event.

@@ -1,18 +1,18 @@
 import { Router } from 'express';
 import triageController from '../controllers/triageController.js';
 import { authenticate, optionalAuth } from '../middleware/auth.js';
-import { requireRole } from '../middleware/roleCheck.js';
+import { requireRole, PATIENT_DATA_STAFF } from '../middleware/roleCheck.js';
 
 const router = Router();
 
 // GET  /api/triage               — triage cases by hospital
-router.get('/', optionalAuth, triageController.getAll);
+router.get('/', authenticate, requireRole(PATIENT_DATA_STAFF), triageController.getAll);
 
 // GET  /api/triage/stats         — aggregate counts per level
 router.get('/stats', optionalAuth, triageController.getStats);
 
 // GET  /api/triage/patients      — patients currently in triage
-router.get('/patients', optionalAuth, triageController.getPatients);
+router.get('/patients', authenticate, requireRole(PATIENT_DATA_STAFF), triageController.getPatients);
 
 // POST /api/triage/patient       — admit new patient to triage
 router.post('/patient', authenticate, requireRole(['admin', 'doh_officer', 'responder']), triageController.addPatient);

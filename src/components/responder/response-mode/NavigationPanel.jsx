@@ -19,8 +19,8 @@ import "leaflet/dist/leaflet.css";
 const DEFAULT_POSITION = [14.5995, 120.9842];
 
 const STATUS_MODES = {
-  route: ["reported", "acknowledged", "en_route", "needs_support"],
-  hospital: ["on_scene", "transporting", "hospital_transfer", "resolved"],
+  route: ["reported", "acknowledged", "en_route"],
+  hospital: ["on_scene", "transporting", "resolved"],
 };
 
 const iconFactory = (color) =>

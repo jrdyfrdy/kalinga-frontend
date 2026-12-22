@@ -8,6 +8,7 @@ import LatestResponseMessages from "../components/responder/LatestResponseMessag
 import { useAuth } from "../context/AuthContext";
 import { AlertCircle, Loader2, ChevronDown } from "lucide-react";
 import { useIncidents } from "../context/IncidentContext";
+import { isOnIncidentTeam } from "../lib/incidentRules";
 
 const DashboardV2 = () => {
   const { user } = useAuth();
@@ -19,13 +20,7 @@ const DashboardV2 = () => {
 
   const assignedIncidents = useMemo(() => {
     if (!user?.id) return [];
-    return incidents.filter((incident) =>
-      Array.isArray(incident.assignments)
-        ? incident.assignments.some(
-            (assignment) => assignment?.responder?.id === user.id
-          )
-        : false
-    );
+    return incidents.filter((incident) => isOnIncidentTeam(incident, user.id));
   }, [incidents, user?.id]);
 
   const assignmentBreakdown = useMemo(() => {

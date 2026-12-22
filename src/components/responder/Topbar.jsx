@@ -12,6 +12,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import logo from "../../assets/kalinga-logo.png";
 import { useAuth } from "../../context/AuthContext";
 import { useIncidents } from "../../context/IncidentContext";
+import { getActiveAssignment, isIncidentOpen } from "../../lib/incidentRules";
 import { useReverseGeocode } from "../../hooks/useReverseGeocode";
 import { useResponderDevMenu } from "../../context/ResponderDevMenuContext";
 
@@ -53,13 +54,9 @@ export default function ResponderTopbar({
   } = useResponderDevMenu();
 
   const activeAssignment = Array.isArray(incidents)
-    ? incidents.find((inc) => {
-        const isAssigned = inc.assignments?.some(
-          (a) => (a.responder_id || a.responder?.id) === user?.id,
-        );
-        const isActive = !["resolved", "cancelled"].includes(inc.status);
-        return isAssigned && isActive;
-      })
+    ? incidents.find(
+        (inc) => isIncidentOpen(inc) && getActiveAssignment(inc, user?.id),
+      )
     : null;
 
   const { address: activeAddress } = useReverseGeocode(

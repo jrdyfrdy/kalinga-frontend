@@ -22,8 +22,31 @@
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="BCRYPT_ROUNDS" value="4"/>
         <env name="CACHE_STORE" value="array"/>
-        <!-- <env name="DB_CONNECTION" value="sqlite"/> -->
-        <!-- <env name="DB_DATABASE" value=":memory:"/> -->
+        <!-- Every Postgres connection points at the throwaway database in
+             docker-compose.test.yml. Laravel reads server values first, so these win over .env and the shell.
+             tests/TestCase.php refuses to run if any of them points elsewhere. -->
+        <server name="APP_KEY" value="base64:a2FsaW5nYS10ZXN0LWtleS1ub3QtYS1zZWNyZXQhISE="/>
+        <server name="DB_CONNECTION" value="pgsql"/>
+        <server name="DB_URL" value=""/>
+        <server name="DB_HOST" value="127.0.0.1"/>
+        <server name="DB_PORT" value="55432"/>
+        <server name="DB_DATABASE" value="kalinga_test"/>
+        <server name="DB_USERNAME" value="kalinga_test"/>
+        <server name="DB_PASSWORD" value="kalinga_test"/>
+        <server name="CLOUD_DB_HOST" value="127.0.0.1"/>
+        <server name="CLOUD_DB_PORT" value="55432"/>
+        <server name="CLOUD_DB_DATABASE" value="kalinga_test"/>
+        <server name="CLOUD_DB_USERNAME" value="kalinga_test"/>
+        <server name="CLOUD_DB_PASSWORD" value="kalinga_test"/>
+        <server name="LOCAL_DB_HOST" value="127.0.0.1"/>
+        <server name="LOCAL_DB_PORT" value="55432"/>
+        <server name="LOCAL_DB_DATABASE" value="kalinga_test"/>
+        <server name="LOCAL_DB_USERNAME" value="kalinga_test"/>
+        <server name="LOCAL_DB_PASSWORD" value="kalinga_test"/>
+        <server name="DB_SSLMODE" value="disable"/>
+        <server name="CLOUD_DB_SSLMODE" value="disable"/>
+        <server name="BROADCAST_CONNECTION" value="null"/>
+        <server name="GEMINI_API_KEY" value=""/>
         <env name="MAIL_MAILER" value="array"/>
         <env name="PULSE_ENABLED" value="false"/>
         <env name="QUEUE_CONNECTION" value="sync"/>

@@ -14,6 +14,8 @@ import { useNavigate } from "react-router-dom";
 import { NavbarB } from "../components/Navbar_2";
 import PatientSidebar from "../components/patients/Sidebar";
 import EmergencyFab from "../components/patients/EmergencyFab";
+import SafeReport from "../components/patients/SafeReport";
+import SosNotice from "../components/patients/SosNotice";
 import RescueDetailPanel, {
   formatETA,
   formatDistance,
@@ -157,6 +159,7 @@ export const RescueTracker = () => {
   const navigate = useNavigate();
 
   const [rescueData, setRescueData] = useState(null);
+  const [waitingSos, setWaitingSos] = useState(null);
   const [responderLocation, setResponderLocation] = useState(null);
   const [routePoints, setRoutePoints] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -165,6 +168,8 @@ export const RescueTracker = () => {
 
   const channelRef = useRef(null);
   const pollIntervalRef = useRef(null);
+  // With several responders on it, the map follows one: whoever is furthest.
+  const shownResponderIdRef = useRef(null);
 
   // Fetch active rescue status
   const fetchRescueStatus = useCallback(async (silent = false) => {
@@ -175,6 +180,8 @@ export const RescueTracker = () => {
       const response = await api.get("/rescue/active");
       const data = response.data;
 
+      setWaitingSos(data.waiting_sos ?? null);
+
       if (!data.has_active_rescue) {
         setRescueData(null);
         setResponderLocation(null);
@@ -183,6 +190,13 @@ export const RescueTracker = () => {
       }
 
       setRescueData(data.data);
+
+      const responderId = data.data.responder?.id ?? null;
+      if (responderId !== shownResponderIdRef.current) {
+        shownResponderIdRef.current = responderId;
+        setResponderLocation(null);
+        setRoutePoints(null);
+      }
 
       if (data.data.responder_location) {
         const loc = data.data.responder_location;
@@ -206,6 +220,8 @@ export const RescueTracker = () => {
     }
   }, []);
 
+  const reload = () => fetchRescueStatus(true);
+
   // Fetch route between responder and destination (patient or hospital)
   const fetchRoute = useCallback(async () => {
     if (!responderLocation || !rescueData?.incident) return;
@@ -217,7 +233,7 @@ export const RescueTracker = () => {
       // Determine destination based on status
       // If transporting, destination is Hospital. Otherwise, it's the Patient.
       if (
-        ["transporting", "hospital_transfer", "resolved"].includes(
+        ["transporting", "resolved"].includes(
           rescueData.incident.status,
         ) &&
         rescueData.hospital?.coordinates
@@ -283,7 +299,10 @@ export const RescueTracker = () => {
     try {
       const channel = echo.private(channelName);
       channel.listen(".ResponderLocationUpdated", (payload) => {
-        if (payload?.responder?.location) {
+        if (
+          payload?.responder?.location &&
+          payload.responder.id === shownResponderIdRef.current
+        ) {
           const loc = payload.responder.location;
           setResponderLocation({
             lat: loc.latitude,
@@ -354,9 +373,7 @@ export const RescueTracker = () => {
   }, [fetchRoute]);
 
   // Derived values
-  const isTransporting = ["transporting", "hospital_transfer"].includes(
-    rescueData?.incident?.status,
-  );
+  const isTransporting = rescueData?.incident?.status === "transporting";
 
   // Feature 3: When "En Route to Hospital", the patient is WITH the responder.
   // So the patient's map reference point becomes the responder's live location.
@@ -400,12 +417,24 @@ export const RescueTracker = () => {
                 <Navigation2 className="h-10 w-10 text-gray-400" />
               </div>
               <h2 className="text-xl font-bold text-gray-900 mb-2">
-                No Active Rescue
+                {waitingSos ? "Waiting for a responder" : "No Active Rescue"}
               </h2>
-              <p className="text-gray-600 mb-6">
-                You don&apos;t have any active emergency responses at the
-                moment. If you need help, please use the Emergency SOS button.
-              </p>
+              {waitingSos ? (
+                <div className="mb-6 space-y-3">
+                  {!waitingSos.safe_report && <SosNotice status="waiting" />}
+                  <SafeReport
+                    incidentId={waitingSos.incident_id}
+                    stage="reported"
+                    report={waitingSos.safe_report}
+                    onChanged={reload}
+                  />
+                </div>
+              ) : (
+                <p className="text-gray-600 mb-6">
+                  You don&apos;t have any active emergency responses at the
+                  moment. If you need help, please use the Emergency SOS button.
+                </p>
+              )}
               <button
                 type="button"
                 onClick={() => navigate("/patient/messages")}
@@ -422,15 +451,27 @@ export const RescueTracker = () => {
   }
 
   // --- Active rescue view ---
+  const safeReport = rescueData?.incident?.safe_report ?? null;
+  const safeReportControl = (
+    <SafeReport
+      incidentId={rescueData?.incident?.id}
+      stage={rescueData?.incident?.status}
+      report={safeReport}
+      onChanged={reload}
+    />
+  );
+
   // Detail panel props shared between mobile bottom sheet & desktop sidebar
   const detailProps = {
     eta: formatETA(responderLocation?.eta),
     distance: formatDistance(responderLocation?.distance),
     responder: rescueData?.responder,
+    others: rescueData?.others,
     vehicle: rescueData?.vehicle,
     status: rescueData?.incident?.status,
     hospitalName: rescueData?.hospital?.name,
     lastUpdatedAt: lastUpdate,
+    footer: !safeReport && safeReportControl,
   };
 
   return (
@@ -540,6 +581,13 @@ export const RescueTracker = () => {
                     </Marker>
                   )}
                 </MapContainer>
+
+                {/* Kept in sight, so that they can take it back at once. */}
+                {safeReport && (
+                  <div className="absolute left-3 right-3 top-3 z-[1000] mx-auto max-w-[520px] shadow-lg">
+                    {safeReportControl}
+                  </div>
+                )}
               </div>
             </>
           )}

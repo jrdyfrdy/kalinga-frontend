@@ -42,6 +42,8 @@ class NLPController extends Controller
         if (!empty($validated['incident_id'])) {
             $incident = Incident::find($validated['incident_id']);
             if ($incident) {
+                abort_unless($incident->isVisibleTo($request->user()), 403, 'You do not have access to this incident.');
+
                 $context['incident_type'] = $incident->type;
                 $context['incident_status'] = $incident->status;
                 $context['previous_summary'] = $incident->metadata['conversation_insights']['summary'] ?? null;
@@ -101,6 +103,8 @@ class NLPController extends Controller
         if (!empty($validated['incident_id'])) {
             $incident = Incident::find($validated['incident_id']);
             if ($incident) {
+                abort_unless($incident->isVisibleTo($request->user()), 403, 'You do not have access to this incident.');
+
                 $context['incident_type'] = $incident->type;
                 $context['incident_status'] = $incident->status;
             }

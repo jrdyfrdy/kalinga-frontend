@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import response from '../utils/response.js';
-import { getIo } from '../realtime/io.js';
+import { getIo, pcrRooms } from '../realtime/io.js';
 
 const ingestPcrPayload = async (req, res, next) => {
   try {
@@ -13,6 +13,11 @@ const ingestPcrPayload = async (req, res, next) => {
 
     if (!reading || typeof reading !== 'object') {
       return response.error(res, 'reading payload is required', 400);
+    }
+
+    const rooms = pcrRooms({ caseNo: case_no, patientUuid: patient_uuid });
+    if (rooms.length === 0) {
+      return response.error(res, 'case_no or patient_uuid is required', 400);
     }
 
     const payload = {
@@ -32,16 +37,8 @@ const ingestPcrPayload = async (req, res, next) => {
       source: 'edge',
     };
 
-    const io = getIo();
-    if (io) {
-      io.emit('pcr:edge-vitals', payload);
-      if (payload.caseNo) {
-        io.to(`pcr:case:${payload.caseNo}`).emit('pcr:edge-vitals', payload);
-      }
-      if (payload.patientUuid) {
-        io.to(`pcr:patient:${payload.patientUuid}`).emit('pcr:edge-vitals', payload);
-      }
-    }
+    // Only the report this reading belongs to. Sending it wider puts it on other patients' reports.
+    getIo()?.to(rooms).emit('pcr:edge-vitals', payload);
 
     return response.success(res, payload, 'PCR payload ingested from edge device.', 202);
   } catch (error) {

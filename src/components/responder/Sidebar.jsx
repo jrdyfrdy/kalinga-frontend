@@ -21,6 +21,7 @@ import logo from "../../assets/kalinga-logo-white.PNG";
 import { useAuth } from "../../context/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { useIncidents } from "../../context/IncidentContext";
+import { getActiveAssignment, isIncidentOpen } from "../../lib/incidentRules";
 import { useReverseGeocode } from "../../hooks/useReverseGeocode";
 
 export default function ResponderSidebar() {
@@ -34,13 +35,9 @@ export default function ResponderSidebar() {
   const { toast } = useToast();
   const { incidents } = useIncidents();
 
-  const activeAssignment = incidents.find((inc) => {
-    const isAssigned = inc.assignments?.some(
-      (a) => (a.responder_id || a.responder?.id) === user?.id
-    );
-    const isActive = !["resolved", "cancelled"].includes(inc.status);
-    return isAssigned && isActive;
-  });
+  const activeAssignment = incidents.find(
+    (inc) => isIncidentOpen(inc) && getActiveAssignment(inc, user?.id)
+  );
 
   const { address: activeAddress } = useReverseGeocode(
     activeAssignment?.latitude,

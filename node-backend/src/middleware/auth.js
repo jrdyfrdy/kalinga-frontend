@@ -50,6 +50,20 @@ const resolveToken = async (token) => {
 };
 
 /**
+ * Load the user a token belongs to, or null if the token is not valid.
+ */
+const findUserByToken = async (token) => {
+  const decoded = await resolveToken(token);
+  if (!decoded?.sub) return null;
+
+  const { rows } = await pool.query(
+    'SELECT id, email, role, name FROM users WHERE id = $1 LIMIT 1',
+    [decoded.sub]
+  );
+  return rows[0] ?? null;
+};
+
+/**
  * Verifies the Bearer token (JWT or Sanctum) on every protected request.
  * Attaches `req.user` (token payload) and `req.dbUser` (DB user record).
  */
@@ -122,4 +136,4 @@ const optionalAuth = async (req, res, next) => {
   next();
 };
 
-export { authenticate, optionalAuth };
+export { authenticate, optionalAuth, findUserByToken };

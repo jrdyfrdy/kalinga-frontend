@@ -13,7 +13,7 @@ class SmartRoutingService
 {
     protected GeminiContextService $gemini;
 
-    public function __construct(GeminiContextService $gemini)
+    public function __construct(GeminiContextService $gemini, private DispatchService $dispatch, private ResponderLocations $locations)
     {
         $this->gemini = $gemini;
     }
@@ -34,7 +34,7 @@ class SmartRoutingService
         int $limit = 5
     ): array {
         // Get available responders
-        $responders = $this->getAvailableResponders();
+        $responders = $this->dispatch->freeResponders();
 
         if ($responders->isEmpty()) {
             return [
@@ -75,34 +75,6 @@ class SmartRoutingService
     }
 
     /**
-     * Get available responders (not currently assigned to active incidents).
-     */
- protected function getAvailableResponders(): Collection
-    {
-        $responders = User::where('role', 'responder')
-            ->where('is_active', true)
-            ->whereHas('responder', function ($query) {
-                $query->whereIn('status', ['Available', 'On Duty']);
-            })
-            ->where(function ($query) {
-                $query->whereNull('availability')
-                    ->orWhere('availability', 'available');
-            })
-            // This ensures we ONLY get users who DO NOT have an active assignment
-            ->whereDoesntHave('responderAssignments', function ($query) {
-                $query->whereNotIn('status', [
-                    IncidentResponderAssignment::STATUS_COMPLETED,
-                    IncidentResponderAssignment::STATUS_CANCELLED,
-                ]);
-            })
-            ->get();
-
-        return $responders
-            ->filter(fn (User $responder) => $responder->isPresenceOnline())
-            ->values();
-    }
-
-    /**
      * Calculate comprehensive scores for each responder.
      */
     protected function calculateResponderScores(
@@ -113,7 +85,7 @@ class SmartRoutingService
     ): Collection {
         return $responders->map(function (User $responder) use ($incident, $incidentLat, $incidentLng) {
             // Get cached location if available
-            $cachedLocation = $this->getResponderCachedLocation($responder->id);
+            $cachedLocation = $this->locations->of($responder);
 
             $responderLat = $cachedLocation['latitude'] ?? null;
             $responderLng = $cachedLocation['longitude'] ?? null;
@@ -168,28 +140,6 @@ class SmartRoutingService
         })->sortByDesc(function ($r) {
             return $r['scores']['composite'];
         })->values();
-    }
-
-    /**
-     * Get responder's cached location.
-     */
-    protected function getResponderCachedLocation(int $responderId): array
-    {
-        // Check all incident caches for this responder's latest location
-        $cachePattern = "responder_location:*:{$responderId}";
-        
-        // For simplicity, we'll check a general responder location cache
-        $cached = Cache::get("responder_current_location:{$responderId}");
-        
-        if ($cached) {
-            return [
-                'latitude' => $cached['latitude'] ?? null,
-                'longitude' => $cached['longitude'] ?? null,
-                'updated_at' => $cached['updated_at'] ?? null,
-            ];
-        }
-
-        return ['latitude' => null, 'longitude' => null, 'updated_at' => null];
     }
 
     /**
@@ -395,27 +345,6 @@ PROMPT;
     }
 
     /**
-     * Auto-assign the best responder to an incident.
-     */
-    public function autoAssignBestResponder(Incident $incident): ?array
-    {
-        [$incidentLat, $incidentLng] = $this->extractCoordinates($incident->latlng);
-
-        $recommendations = $this->getSmartRecommendations(
-            $incident,
-            $incidentLat,
-            $incidentLng,
-            1
-        );
-
-        if (empty($recommendations['recommendations'])) {
-            return null;
-        }
-
-        return $recommendations['recommendations'][0];
-    }
-
-    /**
      * Calculate distance between two points using Haversine formula.
      */
     protected function calculateDistance(float $lat1, float $lng1, float $lat2, float $lng2): float
@@ -432,25 +361,5 @@ PROMPT;
         $c = 2 * atan2(sqrt($a), sqrt(1 - $a));
 
         return $earthRadius * $c;
-    }
-
-    /**
-     * Extract coordinates from latlng string.
-     */
-    protected function extractCoordinates(?string $latlng): array
-    {
-        if (!$latlng) {
-            return [null, null];
-        }
-
-        $parts = explode(',', $latlng);
-        if (count($parts) !== 2) {
-            return [null, null];
-        }
-
-        $lat = is_numeric($parts[0]) ? (float) $parts[0] : null;
-        $lng = is_numeric($parts[1]) ? (float) $parts[1] : null;
-
-        return [$lat, $lng];
     }
 }

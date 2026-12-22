@@ -6,6 +6,8 @@ use App\Events\ResponderLocationUpdated;
 use App\Http\Controllers\Controller;
 use App\Models\Incident;
 use App\Models\IncidentResponderAssignment;
+use App\Services\DispatchService;
+use App\Services\ResponderContact;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 
@@ -15,7 +17,7 @@ class ResponderTrackingController extends Controller
      * Update responder location during active incident response.
      * Broadcasts location to patient and caches for retrieval.
      */
-    public function updateLocation(Request $request, Incident $incident)
+    public function updateLocation(Request $request, Incident $incident, ResponderContact $contact)
     {
         $validated = $request->validate([
             'latitude' => ['required', 'numeric', 'between:-90,90'],
@@ -45,7 +47,6 @@ class ResponderTrackingController extends Controller
         }
 
         // Cache location data for retrieval (5 minute TTL with sliding expiration)
-        $cacheKey = "responder_location:{$incident->id}:{$user->id}";
         $locationData = [
             'responder_id' => $user->id,
             'responder_name' => $user->name,
@@ -60,10 +61,8 @@ class ResponderTrackingController extends Controller
             'updated_at' => now()->toIso8601String(),
         ];
 
-        Cache::put($cacheKey, $locationData, now()->addMinutes(5));
-
-        // Also cache for the incident overall (for patient to fetch any responder)
-        Cache::put("incident_responder_location:{$incident->id}", $locationData, now()->addMinutes(5));
+        Cache::put(DispatchService::locationKey($incident->id, $user->id), $locationData, now()->addMinutes(5));
+        $contact->heardFrom($user);
 
         // Broadcast the location update
         broadcast(new ResponderLocationUpdated(
@@ -104,8 +103,9 @@ class ResponderTrackingController extends Controller
             ], 403);
         }
 
-        // Get cached location
-        $locationData = Cache::get("incident_responder_location:{$incident->id}");
+        // The responder who is furthest, and that person's own position.
+        $activeAssignment = $incident->furthestAssignment();
+        $locationData = $this->locationOf($activeAssignment);
 
         if (!$locationData) {
             return response()->json([
@@ -113,19 +113,6 @@ class ResponderTrackingController extends Controller
                 'data' => null,
             ], 404);
         }
-
-        // Load incident with assignments for context
-        $incident->loadMissing([
-            'assignments.responder:id,name,email,role,phone,profile_image',
-        ]);
-
-        // Get active assignment
-        $activeAssignment = $incident->assignments
-            ->whereNotIn('status', [
-                IncidentResponderAssignment::STATUS_COMPLETED,
-                IncidentResponderAssignment::STATUS_CANCELLED,
-            ])
-            ->first();
 
         return response()->json([
             'data' => [
@@ -154,38 +141,31 @@ class ResponderTrackingController extends Controller
     {
         $user = $request->user();
 
-        // Find active incidents reported by this patient
-        $activeStatuses = [
-            Incident::STATUS_ACKNOWLEDGED,
-            Incident::STATUS_EN_ROUTE,
-            Incident::STATUS_ON_SCENE,
-            Incident::STATUS_NEEDS_SUPPORT,
-            Incident::STATUS_TRANSPORTING,
-            Incident::STATUS_HOSPITAL_TRANSFER,
-        ];
-
         $activeIncident = Incident::where('user_id', $user->id)
-            ->whereIn('status', $activeStatuses)
-            ->with([
-                'assignments' => function ($query) {
-                    $query->whereNotIn('status', [
-                        IncidentResponderAssignment::STATUS_COMPLETED,
-                        IncidentResponderAssignment::STATUS_CANCELLED,
-                    ])->with('responder:id,name,phone,profile_image,role');
-                },
-            ])
+            ->open()
+            // An old report that nobody answered must not look like it is still waiting.
+            ->where(fn ($query) => $query
+                ->where('status', '!=', Incident::STATUS_REPORTED)
+                ->orWhere(fn ($reported) => $reported->recentlyActive()))
             ->orderByDesc('created_at')
+            ->orderByDesc('id')
             ->first();
 
-        if (!$activeIncident) {
+        if (!$activeIncident || $activeIncident->status === Incident::STATUS_REPORTED) {
             return response()->json([
                 'has_active_rescue' => false,
+                'waiting_sos' => $activeIncident ? [
+                    'incident_id' => $activeIncident->id,
+                    'safe_report' => $activeIncident->describeSafeReport(),
+                    'created_at' => $activeIncident->created_at?->toIso8601String(),
+                ] : null,
                 'data' => null,
             ]);
         }
 
-        // Get cached location for this incident
-        $locationData = Cache::get("incident_responder_location:{$activeIncident->id}");
+        // The patient follows whoever is furthest, at that person's own position.
+        $activeAssignment = $activeIncident->furthestAssignment();
+        $locationData = $this->locationOf($activeAssignment);
 
         // Parse incident coordinates
         $incidentCoords = null;
@@ -199,10 +179,9 @@ class ResponderTrackingController extends Controller
             }
         }
 
-        $activeAssignment = $activeIncident->assignments->first();
-
         return response()->json([
             'has_active_rescue' => true,
+            'waiting_sos' => null,
             'data' => [
                 'incident' => [
                     'id' => $activeIncident->id,
@@ -210,6 +189,7 @@ class ResponderTrackingController extends Controller
                     'status' => $activeIncident->status,
                     'location' => $activeIncident->location,
                     'coordinates' => $incidentCoords,
+                    'safe_report' => $activeIncident->describeSafeReport(),
                     'created_at' => $activeIncident->created_at?->toIso8601String(),
                 ],
                 'responder' => $activeAssignment ? [
@@ -218,8 +198,17 @@ class ResponderTrackingController extends Controller
                     'phone' => $activeAssignment->responder->phone,
                     'profile_image' => $activeAssignment->responder->profile_image,
                 ] : null,
+                // How many more responders are on it.
+                'others' => max(0, $activeIncident->activeAssignments()->count() - 1),
                 'responder_location' => $locationData,
             ],
         ]);
+    }
+
+    private function locationOf(?IncidentResponderAssignment $assignment): ?array
+    {
+        return $assignment
+            ? Cache::get(DispatchService::locationKey($assignment->incident_id, $assignment->responder_id))
+            : null;
     }
 }

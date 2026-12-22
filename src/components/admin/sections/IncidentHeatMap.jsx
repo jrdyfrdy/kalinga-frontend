@@ -168,9 +168,9 @@ export const IncidentHeatMap = () => {
           magnitude = 2.5;
         }
 
-        // Extract coordinates - API returns lat/lng directly
-        const lat = incident.lat ?? incident.latitude ?? 14.5995;
-        const lng = incident.lng ?? incident.longitude ?? 120.9842;
+        // Empty when the patient's phone could not find its position. Those get no pin.
+        const { lat, lng } = incident;
+        const hasPosition = Number.isFinite(lat) && Number.isFinite(lng);
 
         // Use location string from API
         const locationStr = incident.location || "Reported Location";
@@ -184,7 +184,7 @@ export const IncidentHeatMap = () => {
           status: incident.status || "reported",
           severity,
           magnitude,
-          coordinates: { lat, lng },
+          coordinates: hasPosition ? { lat, lng } : null,
           updatedAt: new Date(incident.reported_at || incident.created_at),
           source: "system",
           patientId: incident.user_id,
@@ -605,6 +605,8 @@ export const IncidentHeatMap = () => {
 
             {/* Incident markers */}
             {filteredIncidents.map((incident) => {
+              if (!incident.coordinates) return null;
+
               const severityStyle =
                 severityStyles[incident.severity] ?? severityStyles.Minor;
               const magnitude =

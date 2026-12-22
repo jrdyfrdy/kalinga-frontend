@@ -104,7 +104,7 @@ return [
             'port' => env('CLOUD_DB_PORT', '5432'),
             'database' => env('CLOUD_DB_DATABASE', 'postgres'),
             'username' => env('CLOUD_DB_USERNAME', 'postgres.psblyvwfbgmwyrtzoyhz'),
-            'password' => env('CLOUD_DB_PASSWORD', 'KalingaDB2526'),
+            'password' => env('CLOUD_DB_PASSWORD'),
             'charset' => 'utf8',
             'prefix' => '',
             'prefix_indexes' => true,

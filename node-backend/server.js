@@ -9,7 +9,7 @@ import { Server } from 'socket.io';
 
 import apiRoutes from './src/routes/index.js';
 import { errorHandler, notFound, requestLogger } from './src/middleware/errorHandler.js';
-import { setIo } from './src/realtime/io.js';
+import { startRealtime } from './src/realtime/io.js';
 
 const app = express();
 const httpServer = createServer(app);
@@ -83,18 +83,7 @@ const io = new Server(httpServer, {
   },
 });
 
-setIo(io);
-
-io.on('connection', (socket) => {
-  socket.on('pcr:subscribe', ({ caseNo, patientUuid } = {}) => {
-    if (caseNo) {
-      socket.join(`pcr:case:${caseNo}`);
-    }
-    if (patientUuid) {
-      socket.join(`pcr:patient:${patientUuid}`);
-    }
-  });
-});
+startRealtime(io);
 
 httpServer.listen(PORT, () => {
   console.log(`[Kalinga API] Server running on port ${PORT} (${process.env.NODE_ENV || 'development'})`);

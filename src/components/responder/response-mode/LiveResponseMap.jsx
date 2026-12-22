@@ -679,7 +679,7 @@ const deriveRouteAlert = (selection) => {
 };
 
 const STATUS_MODES = {
-  hospital: ["on_scene", "transporting", "hospital_transfer", "resolved"],
+  hospital: ["on_scene", "transporting", "resolved"],
 };
 
 const iconFactory = (color) =>
@@ -906,7 +906,8 @@ export default function LiveResponseMap({
   );
 
   const incidentPosition = useMemo(
-    () => getIncidentPosition(incident) || DEFAULT_POSITION,
+    // Null when the patient's phone could not find its position. Never guess one.
+    () => getIncidentPosition(incident),
     [incident],
   );
 
@@ -923,7 +924,7 @@ export default function LiveResponseMap({
   );
 
   const safeIncidentPosition = useMemo(
-    () => toLatLngTuple(incidentPosition) || DEFAULT_POSITION,
+    () => toLatLngTuple(incidentPosition),
     [incidentPosition],
   );
 
@@ -1844,6 +1845,27 @@ export default function LiveResponseMap({
             buttonLabel="Simulate responder"
             position="bottom-right"
           />
+        )}
+        {!safeIncidentPosition && mode !== "hospital" && (
+          <div
+            role="status"
+            className="absolute inset-x-3 top-32 z-[1090] rounded-2xl bg-white p-4 text-left text-[16px] text-gray-900 shadow-xl md:top-3 md:max-w-sm"
+          >
+            <p className="font-semibold">Location unknown</p>
+            <p className="mt-1">
+              The patient&apos;s phone could not find its position. Ask them
+              where they are.
+            </p>
+            {typeof onOpenComms === "function" && (
+              <button
+                type="button"
+                onClick={onOpenComms}
+                className="mt-3 h-[48px] w-full rounded-xl bg-[hsl(139_50%_15%)] font-semibold text-[hsl(50_100%_70%)]"
+              >
+                Message the patient
+              </button>
+            )}
+          </div>
         )}
         {/* Map (normal or fullscreen) */}
         <MapContainer

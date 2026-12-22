@@ -19,6 +19,7 @@ import logo from "../../assets/kalinga-logo-white.PNG";
 import { useAuth } from "../../context/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { useActiveRescue } from "../../hooks/useActiveRescue";
+import { useSendSos } from "../../hooks/useSendSos";
 // Ensure this path is correct based on your project structure
 import { EmergencyPopup } from "/src/components/emergency-sos/PopUp";
 
@@ -28,6 +29,7 @@ export default function PatientSidebar({
 }) {
   const [internalCollapsed, setInternalCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const sendSos = useSendSos();
   const [showEmergencyPopup, setShowEmergencyPopup] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
@@ -138,66 +140,14 @@ export default function PatientSidebar({
     }
   };
 
-  // Emergency logic
-  const resolveLocation = () =>
-    new Promise((resolve) => {
-      if (typeof navigator === "undefined" || !navigator.geolocation) {
-        resolve({ error: "Geolocation is not supported on this device." });
-        return;
-      }
-      navigator.geolocation.getCurrentPosition(
-        (position) =>
-          resolve({
-            location: {
-              latitude: position.coords.latitude,
-              longitude: position.coords.longitude,
-              accuracy: position.coords.accuracy,
-            },
-          }),
-        (error) =>
-          resolve({
-            error:
-              error?.message ||
-              "Unable to access location automatically. Please share it manually if prompted.",
-          }),
-        { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 },
-      );
-    });
-
   const handleEmergencyClick = () => {
     setShowEmergencyPopup(true);
     setMobileOpen(false); // Close mobile menu if open
   };
 
-  const handleEmergencySendNow = async () => {
+  const handleEmergencySendNow = () => {
     setShowEmergencyPopup(false);
-    const triggeredAt = new Date().toISOString();
-    let locationPayload = { location: null, error: null };
-
-    try {
-      locationPayload = await resolveLocation();
-    } catch (error) {
-      locationPayload = {
-        error:
-          error?.message ||
-          "Unable to access location automatically. Please share it manually if prompted.",
-      };
-    }
-
-    navigate("/patient/messages", {
-      state: {
-        filterCategory: "Emergency",
-        startEmergencyChat: {
-          triggeredAt,
-          ...(locationPayload.location
-            ? { location: locationPayload.location }
-            : {}),
-          ...(locationPayload.error
-            ? { locationError: locationPayload.error }
-            : {}),
-        },
-      },
-    });
+    sendSos();
   };
 
   const handleEmergencyCancel = () => {

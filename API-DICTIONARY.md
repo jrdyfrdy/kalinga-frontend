@@ -67,7 +67,7 @@
 | Method | Endpoint | Controller / Function | Middleware | Purpose |
 |:-------|:---------|:----------------------|:-----------|:--------|
 | GET | `/api/dashboard/hospitals` | `dashboardController.getDashboardHospitals` | opt | Hospitals with computed occupancy % and priority tags |
-| GET | `/api/dashboard/incidents/realtime` | `dashboardController.getRealtimeIncidents` | opt | Non-resolved incidents with reporter/responder names |
+| GET | `/api/dashboard/incidents/realtime` | `dashboardController.getRealtimeIncidents` | auth, role(admin,responder,logistics,doh_officer) | Non-resolved incidents with reporter/responder names |
 
 ### 1.7 Hospitals
 
@@ -76,25 +76,22 @@
 | GET | `/api/hospitals` | `hospitalsController.getAll` | opt | List all active hospitals |
 | GET | `/api/hospitals/patient-distribution` | `hospitalsController.getPatientDistribution` | opt | Patient count distribution across hospitals |
 | GET | `/api/hospitals/:id` | `hospitalsController.getById` | opt | Single hospital detail |
-| GET | `/api/hospitals/:id/patients` | `hospitalsController.getHospitalPatients` | opt | Patients at a specific hospital |
+| GET | `/api/hospitals/:id/patients` | `hospitalsController.getHospitalPatients` | auth, role(admin,doh_officer,responder) | Patients at a specific hospital |
 
 ### 1.8 Incidents
 
 | Method | Endpoint | Controller / Function | Middleware | Purpose |
 |:-------|:---------|:----------------------|:-----------|:--------|
-| GET | `/api/incidents` | `incidentsController.getAll` | opt | List incidents (filterable, sortable) |
-| GET | `/api/incidents/:id` | `incidentsController.getById` | opt | Single incident detail |
-| POST | `/api/incidents` | `incidentsController.create` | auth | Report new incident |
-| PUT | `/api/incidents/:id` | `incidentsController.update` | auth | Update incident |
-| DELETE | `/api/incidents/:id` | `incidentsController.remove` | auth, role(admin) | Delete incident |
+| GET | `/api/incidents` | `incidentsController.getAll` | auth, role(admin,responder,logistics,doh_officer) | List incidents (filterable, sortable). Read only: create and change them through Laravel |
+| GET | `/api/incidents/:id` | `incidentsController.getById` | auth, role(admin,responder,logistics,doh_officer) | Single incident detail |
 
 ### 1.9 Triage
 
 | Method | Endpoint | Controller / Function | Middleware | Purpose |
 |:-------|:---------|:----------------------|:-----------|:--------|
-| GET | `/api/triage` | `triageController.getAll` | opt | List all triage cases |
+| GET | `/api/triage` | `triageController.getAll` | auth, role(admin,doh_officer,responder) | List all triage cases |
 | GET | `/api/triage/stats` | `triageController.getStats` | opt | Per-hospital triage level counts |
-| GET | `/api/triage/patients` | `triageController.getPatients` | opt | Paginated triage patient list |
+| GET | `/api/triage/patients` | `triageController.getPatients` | auth, role(admin,doh_officer,responder) | Paginated triage patient list |
 | GET | `/api/triage/:id` | `triageController.getById` | opt | Single triage case |
 | POST | `/api/triage` | `triageController.createCase` | auth, role(admin,doh_officer,responder) | Create triage case |
 | PUT | `/api/triage/:id` | `triageController.updateCase` | auth, role(admin,doh_officer,responder) | Update triage case |
@@ -105,13 +102,13 @@
 
 | Method | Endpoint | Controller / Function | Middleware | Purpose |
 |:-------|:---------|:----------------------|:-----------|:--------|
-| GET | `/api/responders` | `respondersController.getAll` | opt | List all responders |
-| GET | `/api/responders/active` | `respondersController.getActive` | opt | Active responders only |
+| GET | `/api/responders` | `respondersController.getAll` | auth, role(admin,responder,logistics,doh_officer) | List all responders |
+| GET | `/api/responders/active` | `respondersController.getActive` | auth, role(admin,responder,logistics,doh_officer) | Active responders only |
 | GET | `/api/responders/stats` | `respondersController.getStats` | opt | Responder status breakdown |
-| GET | `/api/responders/:id` | `respondersController.getById` | opt | Single responder detail |
+| GET | `/api/responders/:id` | `respondersController.getById` | auth, role(admin,responder,logistics,doh_officer) | Single responder detail |
 | POST | `/api/responders` | `respondersController.create` | auth, role(admin,doh_officer) | Create responder record |
-| PUT | `/api/responders/:id/status` | `respondersController.updateStatus` | auth | Update duty status (UPSERT by user_id) |
-| PUT | `/api/responders/:id` | `respondersController.update` | auth | Update responder profile |
+| PUT | `/api/responders/:id/status` | `respondersController.updateStatus` | auth, self or role(admin,doh_officer) | Update duty status (UPSERT by user_id) |
+| PUT | `/api/responders/:id` | `respondersController.update` | auth, role(admin,doh_officer) | Update responder profile |
 
 ### 1.11 Resources
 
@@ -174,7 +171,7 @@
 
 | Method | Endpoint | Controller / Function | Middleware | Purpose |
 |:-------|:---------|:----------------------|:-----------|:--------|
-| GET | `/api/search` | `searchController.globalSearch` | opt | Global search across entities |
+| GET | `/api/search` | `searchController.globalSearch` | opt | Global search across entities (incidents and responders for staff only) |
 
 ### 1.18 Settings
 
@@ -222,7 +219,6 @@
 | GET | `/api/hospitals/patient-distribution` | Inline closure | T(60) | Hospital occupancy distribution |
 | GET | `/api/reports/doh-hospital` | Inline closure | T(60) | DOH hospital priority report |
 | GET | `/api/reports/doh-triage` | Inline closure | T(60) | DOH triage severity summary |
-| GET | `/api/incidents/poll` | Inline closure | T(120) | Lightweight incident polling with `?since=` |
 
 ### 2.3 Public — Sensor Data (RPi Ingestion)
 
@@ -260,8 +256,8 @@
 | Method | Endpoint | Controller / Function | Middleware | Purpose |
 |:-------|:---------|:----------------------|:-----------|:--------|
 | GET | `/api/chat/conversations` | `ChatController@getConversations` | sanctum, T(120) | List conversations |
-| GET | `/api/chat/messages/:userId` | `ChatController@getMessages` | sanctum, T(120) | Messages with a user |
-| POST | `/api/chat/messages` | `ChatController@sendMessage` | sanctum, T(120) | Send message |
+| GET | `/api/chat/messages/:userId` | `ChatController@getMessages` | sanctum, T(120) | Messages with a user, incident or conversation the caller may see |
+| POST | `/api/chat/messages` | `ChatController@sendMessage` | sanctum, T(120) | Send message. With `emergency_payload`, also records an SOS and returns it as `sos` |
 | DELETE | `/api/chat/messages/:messageId` | `ChatController@deleteMessage` | sanctum, T(120) | Delete message |
 | POST | `/api/nlp/analyze-message` | `NLPController@analyzeMessage` | sanctum, T(120) | NLP sentiment/intent |
 | POST | `/api/nlp/urgency-check` | `NLPController@urgencyCheck` | sanctum, T(120) | Message urgency scoring |
@@ -394,17 +390,29 @@
 
 | Method | Endpoint | Controller / Function | Middleware | Purpose |
 |:-------|:---------|:----------------------|:-----------|:--------|
-| GET | `/api/incidents` | `IncidentApiController@index` | sanctum, role(admin,responder,logistics,patient) | List incidents |
-| GET | `/api/incidents/:id` | `IncidentApiController@show` | sanctum, role(admin,responder,logistics,patient) | Incident detail |
-| GET | `/api/incidents/:id/history` | `IncidentApiController@history` | sanctum, role(admin,responder,logistics,patient) | Status history |
+| GET | `/api/incidents` | `IncidentApiController@index` | sanctum, role(admin,responder,logistics,patient) | List incidents (patients: own only) |
+| GET | `/api/incidents/:id` | `IncidentApiController@show` | sanctum, role(admin,responder,logistics,patient) | Incident detail (patients: own only) |
+| GET | `/api/incidents/:id/history` | `IncidentApiController@history` | sanctum, role(admin,responder,logistics,patient) | Status history (patients: own only) |
 | GET | `/api/road-blockades` | `RoadBlockadeController@index` | sanctum, role(admin,responder,logistics,patient) | List blockades |
 | GET | `/api/incidents/:id/conversation` | `IncidentApiController@conversation` | sanctum, role(admin,responder,logistics) | Incident chat |
 | GET | `/api/incidents/:id/hospital-recommendations` | `IncidentApiController@hospitalRecommendations` | sanctum, role(admin,responder,logistics) | Nearest hospitals |
-| POST | `/api/incidents/:id/assign` | `IncidentApiController@assign` | sanctum, role(admin,responder,logistics) | Assign responder |
-| POST | `/api/incidents/:id/status` | `IncidentApiController@updateStatus` | sanctum, role(admin,responder,logistics) | Update status |
-| POST | `/api/incidents/assign-nearest` | `IncidentApiController@assignNearest` | sanctum, role(admin,responder,logistics) | Auto-assign nearest |
-| GET | `/api/incidents/:id/smart-responder-recommendations` | `IncidentApiController@smartResponderRecommendations` | sanctum, role(admin,responder,logistics) | AI responder suggestions |
-| POST | `/api/incidents/:id/smart-auto-assign` | `IncidentApiController@smartAutoAssign` | sanctum, role(admin,responder,logistics) | AI auto-assign |
+| POST | `/api/incidents/:id/assign` | `IncidentApiController@assign` | sanctum, role(admin,responder,logistics) | Join an incident. Admins may send `responder_id` to ask somebody else: the answer then has an `offer`, and nobody is assigned until they accept. 409 with a `message` when the rules refuse it |
+| POST | `/api/incidents/:id/status` | `IncidentApiController@updateStatus` | sanctum, role(admin,responder,logistics) | Move on to a stage, close or reopen. Only responders on the incident and admins (403); 409 with a `message` when the move is not allowed. A responder moves only their own progress; an admin moves the incident. Closing ends it for everyone. Send `relies_on_safe_report: true` when closing because the patient says they are safe: 409 if they have taken that back |
+| POST | `/api/incidents/:id/withdraw` | `IncidentApiController@withdraw` | sanctum, role(admin,responder,logistics) | Leave an incident you are on. Needs `reason`. With nobody left, it returns to `reported`; otherwise a support request looks for a replacement |
+| POST | `/api/incidents/:id/finish` | `IncidentApiController@finish` | sanctum, role(admin,responder,logistics) | Your part is over while others carry on, so you are free again. 409 for the last one, who must resolve the incident instead |
+| POST | `/api/incidents/:id/support` | `IncidentApiController@requestSupport` | sanctum, role(admin,responder,logistics) | Ask for `responders` (1 to 10) more people, with an optional `note`. The nearest free responders are asked at once. Asking again replaces the number |
+| DELETE | `/api/incidents/:id/support` | `IncidentApiController@cancelSupport` | sanctum, role(admin,responder,logistics) | Those on the incident are enough. Pending offers end |
+| POST | `/api/incidents/:id/assignments/:assignmentId/contacted` | `IncidentApiController@contacted` | sanctum, role(admin) | You reached a responder who had gone silent. Ends the alert |
+| GET | `/api/incidents/:id/smart-responder-recommendations` | `IncidentApiController@smartResponderRecommendations` | sanctum, role(admin,responder,logistics) | AI responder suggestions. Advice only: nobody is asked |
+| GET | `/api/incidents/:id/responders` | `IncidentApiController@responders` | sanctum, role(admin) | Everyone who could be asked or phoned: `state`, earlier `answer`, `distance_km`, `phone`. Also the patient's name and phone |
+| POST | `/api/offers/:id/accept` | `OfferController@accept` | sanctum, role(admin,responder,logistics) | Take the incident you are being asked about. Only the person asked (403). 409 with a `message` when the offer has ended |
+| POST | `/api/offers/:id/decline` | `OfferController@decline` | sanctum, role(admin,responder,logistics) | Refuse it. The next nearest responder is asked at once |
+| POST | `/api/presence/heartbeat` | `PresenceController@heartbeat` | sanctum | Check-in, sent every 30 seconds by every open app. Responders may add `latitude` and `longitude`. Returns `share_location` and the caller's pending `offer` (with `seconds_left` and its `incident`), or null |
+| POST | `/api/presence/offline` | `PresenceController@offline` | sanctum | Sent when signing out. Forgets the location and passes on any pending offer |
+
+An incident's `status` is the furthest progress among the responders still on it. Each entry in `assignments` has that person's own `status` (`assigned`, `en_route`, `on_scene`, `transporting`, `completed`, `cancelled`), `last_contact_at`, and `out_of_contact` (true after 5 minutes of silence). `support` is `{ needed, note, requested_at }` while more people are wanted, otherwise null. `safe_report` is `{ kind, note, reported_at }` while the patient says they are safe, otherwise null; `/api/rescue/active` has it too.
+
+Incidents include `needs_dispatcher` (true when people are needed and nobody could be asked, also for an incident that is already being handled). For admins they also include `pending_offers`, and in the list `declined_by` (how many people said no) and `patient` (`name` and `phone`). `patient` is never sent over the live connection. When the patient's phone could not find its position, `location` is "Location unknown" and `lat`/`lng` are null; never fill in a stand-in. An offer has `distance_km`, null when either place is unknown. A new or ended offer is sent live as `OfferChanged` on the private channel `responder.{id}.offers`.
 
 ### 2.16 Road Blockades (Responder CRUD)
 
@@ -421,7 +429,10 @@
 | Method | Endpoint | Controller / Function | Middleware | Purpose |
 |:-------|:---------|:----------------------|:-----------|:--------|
 | GET | `/api/lab-results` | `LabResultController@index` | sanctum, role(admin,patient) | Lab results |
-| GET | `/api/rescue/active` | `ResponderTrackingController@getMyActiveRescue` | sanctum, role(admin,patient) | Patient's active rescue |
+| POST | `/api/sos` | `SosController@store` | sanctum, role(patient) | Record an SOS. Nothing is required; bad details are dropped. A repeat updates the open incident. Returns `incident_id`, `status`, `responder` (null until someone is assigned). A new press takes back a safe report |
+| POST | `/api/incidents/:id/safe-report` | `SosController@reportSafe` | sanctum, role(patient) | The patient says they are safe. `kind` is `safe` or `false_alarm`, `note` is optional. Tells staff and changes nothing else: the search and the response go on until staff close the incident. Own incident only (403), and only while it is open (409) |
+| DELETE | `/api/incidents/:id/safe-report` | `SosController@stillNeedsHelp` | sanctum, role(patient) | Takes it back |
+| GET | `/api/rescue/active` | `ResponderTrackingController@getMyActiveRescue` | sanctum, role(admin,patient) | Patient's active rescue, or `waiting_sos` when nobody is assigned yet. `responder` is the one who is furthest, and `others` is how many more are on it |
 | GET | `/api/incidents/:id/responder-location` | `ResponderTrackingController@getResponderLocation` | sanctum, role(admin,patient) | Track responder location |
 
 ### 2.18 Responder Location Tracking

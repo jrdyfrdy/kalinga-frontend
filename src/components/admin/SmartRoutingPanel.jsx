@@ -44,14 +44,12 @@ const priorityBadge = {
 export const SmartRoutingPanel = ({
   incidentId,
   onAssign,
-  onAutoAssign,
   className = "",
 }) => {
   const [recommendations, setRecommendations] = useState([]);
   const [aiAnalysis, setAiAnalysis] = useState(null);
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [autoAssigning, setAutoAssigning] = useState(false);
   const [error, setError] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
 
@@ -77,26 +75,6 @@ export const SmartRoutingPanel = ({
   useEffect(() => {
     fetchRecommendations();
   }, [fetchRecommendations]);
-
-  const handleAutoAssign = async () => {
-    if (!incidentId) return;
-
-    setAutoAssigning(true);
-    try {
-      const result = await adminService.smartAutoAssign(incidentId, {
-        notes: "AI-assisted smart routing assignment",
-      });
-      
-      if (onAutoAssign) {
-        onAutoAssign(result);
-      }
-    } catch (err) {
-      console.error("Smart auto-assign failed:", err);
-      setError(err?.response?.data?.message || "Auto-assign failed");
-    } finally {
-      setAutoAssigning(false);
-    }
-  };
 
   const handleManualAssign = (responder) => {
     if (onAssign) {
@@ -188,29 +166,6 @@ export const SmartRoutingPanel = ({
               ⚠️ {aiAnalysis.special_considerations}
             </p>
           )}
-        </div>
-      )}
-
-      {/* Auto-assign Action */}
-      {recommendations.length > 0 && (
-        <div className="border-b border-border/60 px-4 py-3">
-          <button
-            onClick={handleAutoAssign}
-            disabled={autoAssigning}
-            className="w-full flex items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-violet-600 to-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:from-violet-500 hover:to-blue-500 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {autoAssigning ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Assigning best responder...
-              </>
-            ) : (
-              <>
-                <Zap className="h-4 w-4" />
-                Auto-Assign Best Responder
-              </>
-            )}
-          </button>
         </div>
       )}
 

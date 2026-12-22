@@ -14,14 +14,18 @@ class PatientCareReportTest extends TestCase
     public function it_stores_a_fully_filled_patient_care_report()
     {
         // Simulate an authenticated responder
-        $user = User::factory()->create();
+        $user = User::factory()->create(['role' => 'responder']);
         $this->actingAs($user);
 
         // Prepare a fully-filled PCR payload
         $payload = [
             'is_draft' => false,
-            'incident_id' => 1,
-            'patient_user_id' => 1,
+            'patient_user_id' => User::factory()->create()->id,
+            'case_no' => 'CASE-001',
+            'mobile_unit' => 'Unit 1',
+            'patient_details' => ['name' => 'Juan Dela Cruz'],
+            'physiological_status' => ['chiefComplaint' => 'Chest pain'],
+            'management_transport' => ['transportedTo' => 'Manila General Hospital'],
             'client_submission_id' => 'test-uuid',
             'dispatch_date' => now()->toISOString(),
             'response_times' => [
@@ -31,7 +35,7 @@ class PatientCareReportTest extends TestCase
             ],
             'vitals_entries' => [
                 [
-                    'time' => now()->toISOString(),
+                    'time' => '08:30',
                     'bp' => '120/80',
                     'temp' => 36.5,
                     'rr' => 16,

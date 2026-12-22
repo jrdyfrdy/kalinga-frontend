@@ -1,17 +1,31 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { io } from "socket.io-client";
 
 const NODE_BASE = import.meta.env.VITE_NODE_API_URL || "http://localhost:5000";
+const TYPING_PAUSE_MS = 800;
 
 export function useVitalsSync({
   getValues,
   setValue,
-  caseNo,
+  caseNo: typedCaseNo,
   patientUuid,
   isFieldLocked,
   onStatusChange,
   onPayload,
 }) {
+  // Wait for typing to stop: a half-typed case number can be another patient's.
+  const [settledCaseNo, setSettledCaseNo] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => setSettledCaseNo(typedCaseNo?.trim() || ""),
+      TYPING_PAUSE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [typedCaseNo]);
+
+  // Empty while the two differ, so an edit stops the old case's readings at once.
+  const caseNo = settledCaseNo === (typedCaseNo?.trim() || "") ? settledCaseNo : "";
+
   useEffect(() => {
     if (!caseNo && !patientUuid) {
       onStatusChange?.("waiting");
@@ -31,6 +45,10 @@ export function useVitalsSync({
     socket.on("connect", () => {
       onStatusChange?.("connected");
       socket.emit("pcr:subscribe", { caseNo, patientUuid });
+    });
+
+    socket.on("connect_error", () => {
+      onStatusChange?.("waiting");
     });
 
     socket.on("disconnect", () => {
@@ -91,7 +109,11 @@ export function useVitalsSync({
       window.setTimeout(() => onStatusChange?.("connected"), 900);
     });
 
-    return () => socket.disconnect();
+    return () => {
+      socket.disconnect();
+      // The last reading belongs to the case we are leaving.
+      onPayload?.(null);
+    };
   }, [
     caseNo,
     patientUuid,

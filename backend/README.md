@@ -402,6 +402,18 @@ This is normal! The scheduler checks every minute. Your tasks are scheduled at s
 
 Ensure `php artisan schedule:work` is running in a terminal or as a background service.
 
+### Running the tests
+
+The tests wipe their database, so they only run against a throwaway one in Docker. They refuse to start if any connection points elsewhere.
+
+```bash
+docker compose -f docker-compose.test.yml up -d --wait
+php artisan test
+docker compose -f docker-compose.test.yml down
+```
+
+Tests named `known_gap` describe defects that are still there. When you fix one, update its test in the same change.
+
 ### Testing Failover
 
 **Simulate cloud failure:**

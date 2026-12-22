@@ -131,14 +131,42 @@ export const updateIncidentStatus = async (incidentId, payload) => {
   return response;
 };
 
-/**
- * Assign nearest incident
- */
-export const assignNearestIncident = async (payload) => {
-  const response = await api.post("/incidents/assign-nearest", payload);
+/** Runs a change to one incident, so that the next load asks the server. */
+const change = async (incidentId, request) => {
+  const response = await request;
   invalidateCache(CACHE_KEYS.ALL);
-  return response;
+  invalidateCache(CACHE_KEYS.HISTORY(incidentId));
+  return response.data;
 };
+
+/**
+ * Leave an incident you are on. With nobody left, it goes back to waiting for a responder.
+ * This and the changes below resolve with the updated incident.
+ */
+export const withdrawFromIncident = (incidentId, reason) =>
+  change(incidentId, api.post(`/incidents/${incidentId}/withdraw`, { reason }));
+
+/** Your part is over while others carry on. Nobody is sent in your place. */
+export const finishMyPart = (incidentId) =>
+  change(incidentId, api.post(`/incidents/${incidentId}/finish`));
+
+/** Call for this many more responders. Asking again replaces the number. */
+export const requestSupport = (incidentId, responders, note = null) =>
+  change(
+    incidentId,
+    api.post(`/incidents/${incidentId}/support`, { responders, note }),
+  );
+
+/** Those already on the incident are enough. */
+export const cancelSupport = (incidentId) =>
+  change(incidentId, api.delete(`/incidents/${incidentId}/support`));
+
+/** For admins: you got hold of a responder who had gone silent. */
+export const markReached = (incidentId, assignmentId) =>
+  change(
+    incidentId,
+    api.post(`/incidents/${incidentId}/assignments/${assignmentId}/contacted`),
+  );
 
 /**
  * Record websocket receipt telemetry for incident events (responder/admin/logistics).
@@ -154,6 +182,9 @@ export const recordIncidentSocketReceipt = async (incidentId, payload = {}) => {
   );
   return response.data;
 };
+
+/** After a change made outside this file, so that the next load asks the server. */
+export const clearIncidentCache = () => invalidateCache(CACHE_KEYS.ALL);
 
 /**
  * Preload incidents into cache (fire-and-forget)

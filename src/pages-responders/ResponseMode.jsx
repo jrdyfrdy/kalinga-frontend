@@ -30,9 +30,18 @@ import {
 import formatEmergencyAddress from "../lib/formatEmergencyAddress";
 import { useIncidents } from "../context/IncidentContext";
 import { useReverseGeocode } from "../hooks/useReverseGeocode";
-import { updateIncidentStatus } from "../services/incidents";
+import { getMyStage } from "../lib/incidentRules";
+import {
+  cancelSupport,
+  finishMyPart,
+  requestSupport,
+  clearIncidentCache,
+  updateIncidentStatus,
+  withdrawFromIncident,
+} from "../services/incidents";
 import { useResponderDevMenu } from "../context/ResponderDevMenuContext";
 
+// Old timelines still contain "hospital_transfer", which is no longer a status.
 const LOCK_STATUSES = new Set(["on_scene", "hospital_transfer", "resolved"]);
 
 const timestampOfStatus = (history, statuses) => {
@@ -97,7 +106,11 @@ export default function ResponseMode() {
   const { incidentId } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { incidents } = useIncidents(); // Ensure incidents are available if needed, though we use params
+  const {
+    incidents,
+    mergeIncident,
+    refresh: refreshIncidents,
+  } = useIncidents(); // Ensure incidents are available if needed, though we use params
   const { ensureConnected } = useRealtime();
   const {
     showResponseModeTestPanel,
@@ -128,6 +141,13 @@ export default function ResponseMode() {
     incidentLng,
   );
 
+  // The map guides this responder, who may be behind or ahead of the rest of the team.
+  const myStage = getMyStage(incident, user?.id);
+  const myIncident = useMemo(
+    () => incident && { ...incident, status: myStage },
+    [incident, myStage],
+  );
+
   const [statusUpdating, setStatusUpdating] = useState(false);
   const [statusError, setStatusError] = useState(null);
   const [selectedHospitalId, setSelectedHospitalId] = useState(null);
@@ -136,6 +156,14 @@ export default function ResponseMode() {
   const [sendError, setSendError] = useState(null);
   const [mobileSheetExpanded, setMobileSheetExpanded] = useState(false);
   const [mobileActiveTab, setMobileActiveTab] = useState("control");
+
+  // On a phone the patient's message would otherwise stay hidden in the closed sheet.
+  const safeReportedAt = incident?.safe_report?.reported_at;
+  useEffect(() => {
+    if (!safeReportedAt) return;
+    setMobileActiveTab("control");
+    setMobileSheetExpanded(true);
+  }, [safeReportedAt]);
   const [mobileCommsOpen, setMobileCommsOpen] = useState(false);
   const [mobileNavActive, setMobileNavActive] = useState(false);
   const [mobileMapIndicators, setMobileMapIndicators] = useState({
@@ -211,7 +239,7 @@ export default function ResponseMode() {
 
   useEffect(() => {
     setStatusError(null);
-  }, [incident?.status]);
+  }, [myStage]);
 
   const handleSendMessage = useCallback(
     async (text) => {
@@ -300,28 +328,22 @@ export default function ResponseMode() {
     });
   }, []);
 
+  /** @returns {Promise<boolean>} whether it was saved */
   const handleStatusChange = useCallback(
-    async (nextStatus, noteOrPayload) => {
+    async (nextStatus, notes, options = {}) => {
       if (!incident?.id) {
-        return;
+        return false;
       }
 
       setStatusUpdating(true);
       setStatusError(null);
 
       try {
-        let payload = { status: nextStatus };
-
-        // Handle both simple note strings and full payload objects
-        if (typeof noteOrPayload === "object" && noteOrPayload !== null) {
-          // Full payload from support request modal
-          payload = { ...payload, ...noteOrPayload };
-        } else if (noteOrPayload) {
-          // Simple note string
-          payload.notes = noteOrPayload;
-        }
-
-        const response = await updateIncidentStatus(incident.id, payload);
+        const response = await updateIncidentStatus(incident.id, {
+          ...options,
+          status: nextStatus,
+          notes,
+        });
         const updatedIncident = response?.data?.data ?? response?.data ?? null;
 
         if (updatedIncident) {
@@ -331,6 +353,7 @@ export default function ResponseMode() {
             await refreshHospitals?.();
           }
         }
+        return true;
       } catch (error) {
         console.error("Failed to update incident status", error);
         const message =
@@ -338,11 +361,17 @@ export default function ResponseMode() {
           error?.message ||
           "Unable to update status right now.";
         setStatusError(message);
+        // Refused because the incident has changed, so show how it is now.
+        if (error?.response?.status === 409) {
+          clearIncidentCache();
+          refreshIncidents({ silent: true });
+        }
+        return false;
       } finally {
         setStatusUpdating(false);
       }
     },
-    [incident?.id, refreshHospitals, setIncident],
+    [incident?.id, refreshHospitals, setIncident, refreshIncidents],
   );
 
   const deriveParticipantName = useCallback(
@@ -436,6 +465,43 @@ export default function ResponseMode() {
     },
     [deriveParticipantName, hydrateMessages],
   );
+
+  const save = (updated) => {
+    setIncident((previous) => ({ ...previous, ...updated }));
+    mergeIncident(updated);
+  };
+
+  const runChange = async (change, afterwards) => {
+    setStatusUpdating(true);
+    setStatusError(null);
+
+    try {
+      save(await change());
+      afterwards?.();
+    } catch (error) {
+      console.error("Failed to change the incident", error);
+      setStatusError(
+        error?.response?.data?.message ||
+          "That did not go through. Check your connection and try again.",
+      );
+    } finally {
+      setStatusUpdating(false);
+    }
+  };
+
+  const goToDashboard = () => navigate(ROUTES.RESPONDER.DASHBOARD);
+
+  const handleWithdraw = (reason) =>
+    runChange(() => withdrawFromIncident(incident.id, reason), goToDashboard);
+
+  const handleFinish = () =>
+    runChange(() => finishMyPart(incident.id), goToDashboard);
+
+  const handleCancelSupport = () => runChange(() => cancelSupport(incident.id));
+
+  // The sheet shows its own errors.
+  const handleAskSupport = async (count, note) =>
+    save(await requestSupport(incident.id, count, note));
 
   const handleExit = () => {
     navigate(ROUTES.RESPONDER.DASHBOARD);
@@ -631,7 +697,16 @@ export default function ResponseMode() {
           selectedHospitalId={selectedHospitalId}
           selectedHospital={selectedHospital}
           onHospitalChange={handleHospitalChange}
+          userId={user?.id}
+          patient={conversation?.participants?.find(
+            (person) => person?.role === "patient",
+          )}
           onStatusChange={handleStatusChange}
+          onFinish={handleFinish}
+          onWithdraw={handleWithdraw}
+          onAskSupport={handleAskSupport}
+          onCancelSupport={handleCancelSupport}
+          onExit={handleExit}
           statusUpdating={statusUpdating}
           statusError={statusError}
         />
@@ -726,7 +801,7 @@ export default function ResponseMode() {
                   Status
                 </p>
                 <p className="text-sm font-bold text-gray-900">
-                  {incident?.status?.replace(/_/g, " ").toUpperCase() ||
+                  {myStage?.replace(/_/g, " ").toUpperCase() ||
                     "UNKNOWN"}
                 </p>
               </div>
@@ -744,10 +819,11 @@ export default function ResponseMode() {
           <section className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-5 gap-4">
             <div className="xl:col-span-3 h-full rounded-2xl overflow-hidden border border-gray-200 shadow-sm">
               <LiveResponseMap
-                incident={incident}
+                incident={myIncident}
                 hospitals={hospitals}
                 selectedHospital={selectedHospital}
                 onAutoAssignHospital={handleAutoAssignHospital}
+                onOpenComms={() => setActiveTab("comms")}
                 showSimulator={enableResponderSimulation}
               />
             </div>
@@ -789,7 +865,7 @@ export default function ResponseMode() {
         <div className="relative h-full md:hidden overflow-hidden bg-gray-900">
           <div className="absolute inset-0 z-0">
             <LiveResponseMap
-              incident={incident}
+              incident={myIncident}
               hospitals={hospitals}
               selectedHospital={selectedHospital}
               onAutoAssignHospital={handleAutoAssignHospital}
@@ -813,7 +889,7 @@ export default function ResponseMode() {
                     <Map className="h-3 w-3" />#{incident?.id}
                   </div>
                   <span className="inline-flex items-center rounded-full bg-yellow-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-yellow-700">
-                    {incident?.status?.replace(/_/g, " ") || "unknown"}
+                    {myStage?.replace(/_/g, " ") || "unknown"}
                   </span>
                   {(mobileMapIndicators.hospitalsVisible ||
                     mobileMapIndicators.blockadesVisible) && (
