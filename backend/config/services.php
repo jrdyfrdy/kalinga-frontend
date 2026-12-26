@@ -59,6 +59,10 @@ return [
         'timeout'    => (int) env('FORECAST_API_TIMEOUT', 300),
         'enabled'    => (bool) env('FORECAST_ENABLED', true),
     ],
+    // Shared with the scanner device (its EDGE_API_KEY) and the Node server.
+    'edge' => [
+        'key' => env('EDGE_DEVICE_API_KEY'),
+    ],
     'recaptcha' => [
         'secret' => env('RECAPTCHA_SECRET_KEY'),
     ],

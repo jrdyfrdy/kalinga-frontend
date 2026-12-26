@@ -220,15 +220,15 @@
 | GET | `/api/reports/doh-hospital` | Inline closure | T(60) | DOH hospital priority report |
 | GET | `/api/reports/doh-triage` | Inline closure | T(60) | DOH triage severity summary |
 
-### 2.3 Public — Sensor Data (RPi Ingestion)
+### 2.3 Sensor Data (RPi Ingestion)
 
 | Method | Endpoint | Controller / Function | Middleware | Purpose |
 |:-------|:---------|:----------------------|:-----------|:--------|
-| GET | `/api/sensor/vitals/latest` | `SensorDataController@latest` | T(120) | Latest vital signs reading |
-| GET | `/api/sensor/vitals/history` | `SensorDataController@history` | T(120) | Time-series vitals (limit 500) |
-| GET | `/api/sensor/vitals/summary` | `SensorDataController@summary` | T(120) | Aggregate stats (avg, abnormal counts) |
-| GET | `/api/sensor/status` | `SensorDataController@deviceStatus` | T(120) | Sensor device status |
-| POST | `/api/sensor/vitals` | `SensorDataController@store` | T(120) | Ingest vital signs from RPi edge |
+| GET | `/api/sensor/vitals/latest` | `SensorDataController@latest` | sanctum, role(admin,responder) | Latest vital signs reading |
+| GET | `/api/sensor/vitals/history` | `SensorDataController@history` | sanctum, role(admin,responder) | Time-series vitals (limit 500) |
+| GET | `/api/sensor/vitals/summary` | `SensorDataController@summary` | sanctum, role(admin,responder) | Aggregate stats (avg, abnormal counts) |
+| GET | `/api/sensor/status` | `SensorDataController@deviceStatus` | sanctum, role(admin,responder) | Sensor device status |
+| POST | `/api/sensor/vitals` | `SensorDataController@store` | X-Edge-Key header | Ingest vital signs from RPi edge |
 
 ### 2.4 Authenticated — Common
 
@@ -246,10 +246,10 @@
 
 | Method | Endpoint | Controller / Function | Middleware | Purpose |
 |:-------|:---------|:----------------------|:-----------|:--------|
-| GET | `/api/simulator/scenarios` | `HealthSimulatorController@scenarios` | sanctum, T(30) | List simulation profiles |
-| POST | `/api/simulator/start` | `HealthSimulatorController@start` | sanctum, T(30) | Batch-generate simulated vitals |
-| POST | `/api/simulator/stream` | `HealthSimulatorController@stream` | sanctum, T(30) | Single simulated reading (no persist) |
-| DELETE | `/api/simulator/cleanup` | `HealthSimulatorController@cleanup` | sanctum, T(30) | Purge simulated records |
+| GET | `/api/simulator/scenarios` | `HealthSimulatorController@scenarios` | sanctum, role(admin,responder) | List simulation profiles |
+| POST | `/api/simulator/start` | `HealthSimulatorController@start` | sanctum, role(admin,responder) | Batch-generate simulated vitals |
+| POST | `/api/simulator/stream` | `HealthSimulatorController@stream` | sanctum, role(admin,responder) | Single simulated reading (no persist) |
+| DELETE | `/api/simulator/cleanup` | `HealthSimulatorController@cleanup` | sanctum, role(admin,responder) | Purge simulated records |
 
 ### 2.6 Authenticated — Chat & NLP
 
@@ -457,7 +457,7 @@ Incidents include `needs_dispatcher` (true when people are needed and nobody cou
 ## 3. Flask Edge Scanner (RPi — port 5000 on-device)
 
 **Base URL:** `http://<rpi-ip>:5000`  
-**Auth:** `X-Edge-Key` shared secret header (for backend forwarding only).  
+**Auth:** `X-Edge-Key` shared secret header (for backend forwarding only; Node and Laravel both check it).  
 **Runtime:** Python/Flask on Raspberry Pi 5
 
 | Method | Endpoint | Function | Purpose |
@@ -513,7 +513,7 @@ Incidents include `needs_dispatcher` (true when people are needed and nobody cou
 **Key data flows:**
 1. **Login:** React → Laravel `POST /api/login` → token → React stores in localStorage → `nodeApi` interceptor attaches to Node calls
 2. **QR Scan:** RPi scanner → Flask `POST /scan` → Node `POST /api/qr/scan` (X-Edge-Key auth)
-3. **Vitals:** RPi sensors → Flask `POST /sensor/vitals` → Laravel `POST /api/sensor/vitals` → DB
+3. **Vitals:** RPi sensors → Flask `POST /sensor/vitals` → Laravel `POST /api/sensor/vitals` (X-Edge-Key auth) → DB
 4. **Real-time Chat:** React ↔ Laravel Reverb WebSocket (Pusher protocol) via `chat.user.{id}` channels
 5. **Incident Tracking:** Responder app → Laravel `POST /incidents/:id/responder-location` → Reverb `incident.{id}.tracking` → Patient app
 
@@ -537,8 +537,8 @@ Incidents include `needs_dispatcher` (true when people are needed and nobody cou
 | Admin + Logistics | 52 |
 | Admin + Responder + Logistics | 16 |
 | Admin + Patient | 3 |
-| Admin + Responder | 1 |
-| Edge device (X-Edge-Key) | 1 |
+| Admin + Responder | 9 |
+| Edge device (X-Edge-Key) | 2 |
 | **WebSocket Channels** | **5** |
 
 ---

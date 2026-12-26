@@ -566,17 +566,19 @@ Route::get('/test/resources', function () {
 // Alisto Sensor Data & Health Simulator Routes
 // ======
 
-// Public sensor endpoints (RPi pushes data here; dashboard reads it)
-Route::middleware([])->prefix('sensor')->group(function () {
+// The RPi adds readings with its key
+Route::middleware(['edge'])->post('/sensor/vitals', [SensorDataController::class, 'store']);
+
+// Care staff read them
+Route::middleware(['auth:sanctum', 'role:admin,responder'])->prefix('sensor')->group(function () {
     Route::get('/vitals/latest',  [SensorDataController::class, 'latest']);
     Route::get('/vitals/history', [SensorDataController::class, 'history']);
     Route::get('/vitals/summary', [SensorDataController::class, 'summary']);
     Route::get('/status',         [SensorDataController::class, 'deviceStatus']);
-    Route::post('/vitals',        [SensorDataController::class, 'store']);
 });
 
 // Simulator endpoints (protected — admin/responder only)
-Route::middleware(['auth:sanctum'])->prefix('simulator')->group(function () {
+Route::middleware(['auth:sanctum', 'role:admin,responder'])->prefix('simulator')->group(function () {
     Route::get('/scenarios',  [HealthSimulatorController::class, 'scenarios']);
     Route::post('/start',     [HealthSimulatorController::class, 'start']);
     Route::post('/stream',    [HealthSimulatorController::class, 'stream']);
