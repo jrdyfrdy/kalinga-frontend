@@ -14,6 +14,7 @@ import {
 } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { MAP_TILES } from "../constants/mapConfig";
 
 // Fix Leaflet marker icons
 delete L.Icon.Default.prototype._getIconUrl;
@@ -523,10 +524,7 @@ const EmergencySOS = () => {
                 zoom={11}
                 style={{ height: "100%", width: "100%" }}
               >
-                <TileLayer
-                  url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-                  attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-                />
+                <TileLayer {...MAP_TILES} />
 
                 {/* User Marker */}
                 {userLocation && (

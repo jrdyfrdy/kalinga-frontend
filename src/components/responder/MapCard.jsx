@@ -3,6 +3,7 @@ import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import nodeApi from "../../services/nodeApi";
+import { MAP_TILES } from "../../constants/mapConfig";
 
 // ✅ Fix marker icons
 delete L.Icon.Default.prototype._getIconUrl;
@@ -87,10 +88,7 @@ const MapCard = () => {
             }}
             className="leaflet-map"
           >
-            <TileLayer
-              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-              attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-            />
+            <TileLayer {...MAP_TILES} />
 
             {/* 📍 User location */}
             <Marker position={userLocation}>

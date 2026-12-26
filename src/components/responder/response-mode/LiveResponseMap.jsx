@@ -21,7 +21,8 @@ import {
 } from "lucide-react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import { KALINGA_CONFIG } from "../../../constants/mapConfig";
+import { KALINGA_CONFIG, MAP_TILES } from "../../../constants/mapConfig";
+import { routeWait } from "../../../lib/routeDistance";
 import LocationSimulator from "../../maps/LocationSimulator";
 import { useBlockades } from "../../../hooks/useBlockades";
 import TurnByTurnNavigation from "./TurnByTurnNavigation";
@@ -840,6 +841,8 @@ export default function LiveResponseMap({
   const routeSessionStartedAtRef = useRef(null);
   const routeSessionKeyRef = useRef(null);
   const lastDeviationLoggedAtRef = useRef(0);
+  // The last route asked for. An answer counts only while its request is still this one.
+  const lastRouteRequestRef = useRef(null);
   const lastDragPreviewUpdateAtRef = useRef(0);
   const { user } = useAuth();
 
@@ -1148,20 +1151,29 @@ export default function LiveResponseMap({
 
   useEffect(() => {
     if (!routingKey) {
+      lastRouteRequestRef.current = null;
       setRoutePoints(null);
       setRouteSelection(null);
       setRouteAlert(null);
       return;
     }
 
-    let cancelled = false;
+    const [start, end] = routingKey.split("|");
+    const [startLat, startLng] = start.split(",").map(Number);
 
     const fetchRoute = async () => {
+      const request = {
+        end,
+        blockades: normalizedBlockades,
+        start: [startLat, startLng],
+        at: Date.now(),
+      };
+      lastRouteRequestRef.current = request;
+      const isLatest = () => lastRouteRequestRef.current === request;
+
       setRouteLoading(true);
       setRouteError(null);
       try {
-        const [start, end] = routingKey.split("|");
-        const [startLat, startLng] = start.split(",").map(Number);
         const [endLat, endLng] = end.split(",").map(Number);
 
         const params = new URLSearchParams({
@@ -1207,7 +1219,7 @@ export default function LiveResponseMap({
           }
         }
 
-        if (!cancelled) {
+        if (isLatest()) {
           if (selection?.selected?.coords?.length) {
             setRoutePoints(selection.selected.coords.filter(Boolean));
           } else {
@@ -1224,24 +1236,29 @@ export default function LiveResponseMap({
         }
       } catch (error) {
         console.error("Failed to fetch route", error);
-        if (!cancelled) {
+        if (isLatest()) {
           setRouteError("Unable to compute route.");
           setRoutePoints(null);
           setRouteSelection(null);
           setRouteAlert(null);
         }
       } finally {
-        if (!cancelled) {
+        if (isLatest()) {
           setRouteLoading(false);
         }
       }
     };
 
-    fetchRoute();
+    // At once for another destination or road block, otherwise at most every 10 seconds.
+    const last = lastRouteRequestRef.current;
+    const isSameRoute =
+      last?.end === end && last.blockades === normalizedBlockades;
+    const timer = setTimeout(
+      fetchRoute,
+      routeWait(isSameRoute ? last : null, [startLat, startLng]),
+    );
 
-    return () => {
-      cancelled = true;
-    };
+    return () => clearTimeout(timer);
   }, [routingKey, normalizedBlockades]);
 
   // If we have a selected route and broadcasting is active, send ETA and distance
@@ -1874,20 +1891,10 @@ export default function LiveResponseMap({
           minZoom={5}
           maxZoom={18}
           zoomControl={false}
-          className="h-full w-full"
+          // On phones the panel and buttons would cover the map credit, which must stay visible.
+          className="max-md:[&_.leaflet-bottom]:right-auto! max-md:[&_.leaflet-bottom]:bottom-[145px]! max-md:[&_.leaflet-bottom]:left-0! h-full w-full"
         >
-          <TileLayer
-            url="https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png"
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
-            subdomains="abcd"
-            maxZoom={19}
-          />
-          <TileLayer
-            url="https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png"
-            attribution=""
-            subdomains="abcd"
-            maxZoom={19}
-          />
+          <TileLayer {...MAP_TILES} />
 
           <MapRefSetter mapRef={mapRef} />
           {isValidLatLngTuple(currentCenter) && (

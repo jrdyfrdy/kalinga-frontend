@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { KALINGA_CONFIG } from "../../../constants/mapConfig";
+import { isOffRoute, ROUTE_REFRESH_MS } from "../../../lib/routeDistance";
 
 // Maneuver types from OSRM
 const MANEUVER_ICONS = {
@@ -185,6 +186,7 @@ export default function TurnByTurnNavigation({
   const lastSpokenRef = useRef(null);
   const routeGeometryRef = useRef(null);
   const lastBroadcastRef = useRef(0);
+  const lastRouteAtRef = useRef(0);
   const speechSynthRef = useRef(null);
 
   // Process route steps from OSRM response
@@ -223,6 +225,7 @@ export default function TurnByTurnNavigation({
     )
       return;
 
+    lastRouteAtRef.current = Date.now();
     setLoading(true);
     setError(null);
 
@@ -289,36 +292,18 @@ export default function TurnByTurnNavigation({
       return false;
     }
 
-    const routeCoords = routeGeometryRef.current;
-    let minDistance = Infinity;
-
-    // Sample route points to find closest
-    for (
-      let i = 0;
-      i < routeCoords.length;
-      i += Math.max(1, Math.floor(routeCoords.length / 50))
-    ) {
-      const dist = haversineDistance(
-        currentPosition[0],
-        currentPosition[1],
-        routeCoords[i][0],
-        routeCoords[i][1],
-      );
-      if (dist < minDistance) {
-        minDistance = dist;
-      }
-    }
-
-    // If more than 50m off route, trigger reroute
-    return minDistance > 50;
+    return isOffRoute(currentPosition, routeGeometryRef.current);
   }, [currentPosition, isRerouting]);
 
   // Update navigation state based on position
   useEffect(() => {
     if (!isActive || !currentPosition || steps.length === 0) return;
 
-    // Check if off route
-    if (checkOffRoute()) {
+    // Off the route: ask for a new one, but not again right after the last
+    if (
+      Date.now() - lastRouteAtRef.current >= ROUTE_REFRESH_MS &&
+      checkOffRoute()
+    ) {
       setIsRerouting(true);
       fetchRoute();
       return;

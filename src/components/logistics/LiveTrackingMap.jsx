@@ -13,6 +13,7 @@ import L from "leaflet";
 // --- Custom Icon Logic ---
 import iconUrl from "leaflet/dist/images/marker-icon.png";
 import shadowUrl from "leaflet/dist/images/marker-shadow.png";
+import { MAP_TILES } from "../../constants/mapConfig";
 
 L.Marker.prototype.options.icon = L.icon({
   iconUrl: iconUrl,
@@ -122,10 +123,7 @@ export default function LiveTrackingMap({
       zoomControl={false}
     >
       <ZoomControl position="bottomleft" />
-      <TileLayer
-        attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-        url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-      />
+      <TileLayer {...MAP_TILES} />
 
       {/* Render all trucks */}
       {allShipments.map((shipment) => {

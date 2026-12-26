@@ -21,15 +21,7 @@ import {
 import { SectionHeader } from "../SectionHeader";
 import { formatRelativeTime } from "@/lib/datetime";
 import adminService from "@/services/adminService";
-
-// Map tile configurations - using CartoDB for clean, minimal style
-const MAP_TILES = {
-  base: "https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png",
-  labels:
-    "https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png",
-  attribution:
-    '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-};
+import { MAP_TILES } from "@/constants/mapConfig";
 
 // Route colors for historical paths
 const ROUTE_COLORS = [
@@ -557,13 +549,7 @@ export const IncidentHeatMap = () => {
             scrollWheelZoom
             className="h-full w-full"
           >
-            {/* Base map layer - roads without labels for clean visualization */}
-            <TileLayer
-              attribution={MAP_TILES.attribution}
-              url={MAP_TILES.base}
-            />
-            {/* Labels layer on top */}
-            <TileLayer url={MAP_TILES.labels} />
+            <TileLayer {...MAP_TILES} />
 
             {/* Historical response routes */}
             {showRoutes &&
