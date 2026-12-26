@@ -2,18 +2,22 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Events\IncidentUpdated;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\IncidentAssignmentResource;
+use App\Http\Resources\IncidentOfferResource;
 use App\Http\Resources\IncidentResource;
 use App\Http\Resources\IncidentStatusUpdateResource;
 use App\Models\Conversation;
 use App\Models\Hospital;
 use App\Models\Incident;
+use App\Models\IncidentOffer;
 use App\Models\IncidentResponderAssignment;
 use App\Models\Message;
 use App\Models\User;
+use App\Services\DispatchService;
 use App\Services\HospitalCapabilityService;
+use App\Services\OfferService;
+use App\Services\ResponderContact;
 use App\Services\SmartRoutingService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -24,7 +28,9 @@ class IncidentApiController extends Controller
 {
     public function __construct(
         private HospitalCapabilityService $hospitalCapabilityService,
-        private SmartRoutingService $smartRoutingService
+        private SmartRoutingService $smartRoutingService,
+        private DispatchService $dispatchService,
+        private OfferService $offers
     ) {
     }
 
@@ -33,6 +39,7 @@ class IncidentApiController extends Controller
         $statuses = $this->normalizeStatuses($request->query('status'));
 
         $query = Incident::query()
+            ->visibleTo($request->user())
             ->with([
                 'assignments.responder:id,name,email,role,phone',
                 'statusUpdates' => function ($builder) {
@@ -41,6 +48,15 @@ class IncidentApiController extends Controller
                 'latestStatusUpdate.user:id,name,role',
             ])
             ->orderByDesc('created_at');
+
+        if ($request->user()->role === 'admin') {
+            $query->with(['pendingOffers.responder:id,name', 'user:id,name,phone'])->withCount([
+                // An admin can ask the same person twice, so people are counted, not answers.
+                'offers as declined_by_count' => fn ($offers) => $offers
+                    ->where('status', IncidentOffer::DECLINED)
+                    ->select(DB::raw('count(distinct responder_id)')),
+            ]);
+        }
 
         if (!empty($statuses)) {
             $query->whereIn('status', $statuses);
@@ -76,6 +92,8 @@ class IncidentApiController extends Controller
 
     public function show(Request $request, Incident $incident)
     {
+        abort_unless($incident->isVisibleTo($request->user()), 403, 'You do not have access to this incident.');
+
         $incident->load([
             'assignments.responder:id,name,email,role,phone',
             'statusUpdates' => function ($builder) {
@@ -84,6 +102,10 @@ class IncidentApiController extends Controller
             'latestStatusUpdate.user:id,name,role',
             'user:id,name,role,profile_image,phone',
         ]);
+
+        if ($request->user()->role === 'admin') {
+            $incident->load('pendingOffers.responder:id,name');
+        }
 
         return new IncidentResource($incident);
     }
@@ -249,139 +271,35 @@ class IncidentApiController extends Controller
         return response()->json($recommendations);
     }
 
-    /**
-     * Auto-assign the best available responder to an incident using AI routing.
-     */
-    public function smartAutoAssign(Request $request, Incident $incident)
+    /** Everyone an admin could send or phone about an incident, most useful first. */
+    public function responders(Incident $incident)
     {
-        $request->validate([
-            'notes' => ['nullable', 'string', 'max:500'],
-        ]);
-
-        // Check if incident already has required responders
-        $activeAssignmentCount = $incident->assignments()
-            ->whereNotIn('status', [
-                IncidentResponderAssignment::STATUS_COMPLETED,
-                IncidentResponderAssignment::STATUS_CANCELLED,
-            ])->count();
-
-        if ($incident->responders_required > 0 && $activeAssignmentCount >= $incident->responders_required) {
-            return response()->json([
-                'message' => 'Incident already has the required number of responders.',
-            ], 409);
-        }
-
-        // Get the best responder recommendation
-        $bestResponder = $this->smartRoutingService->autoAssignBestResponder($incident);
-
-        if (!$bestResponder) {
-            return response()->json([
-                'message' => 'No available responders found.',
-                'ai_analysis' => null,
-            ], 404);
-        }
-
-        $responderUser = User::with('responder')->find($bestResponder['responder_id']);
-
-        if (!$responderUser || !$responderUser->isResponderAvailable()) {
-            return response()->json([
-                'message' => 'Responder is not online or available.',
-                'ai_analysis' => $bestResponder['ai_reasoning'] ?? null,
-            ], 409);
-        }
-
-        // Assign the recommended responder
-        $assignment = DB::transaction(function () use ($incident, $bestResponder, $request) {
-            $assignment = $incident->assignToResponder($bestResponder['responder_id']);
-
-            if ($incident->status === Incident::STATUS_REPORTED) {
-                $incident->statusUpdates()->create([
-                    'user_id' => $request->user()->id,
-                    'status' => Incident::STATUS_ACKNOWLEDGED,
-                    'notes' => $request->input('notes') ?? 'AI-assisted auto-assignment',
-                ]);
-            }
-
-            return $assignment;
-        });
-
-        $incident->load([
-            'assignments.responder:id,name,email,role,phone',
-            'statusUpdates.user:id,name,role',
-            'latestStatusUpdate.user:id,name,role',
-        ]);
-
-        broadcast(new IncidentUpdated($incident))->toOthers();
+        $patient = $incident->user;
 
         return response()->json([
-            'incident' => (new IncidentResource($incident))->resolve(),
-            'assignment' => new IncidentAssignmentResource($assignment),
-            'ai_recommendation' => [
-                'responder' => $bestResponder,
-                'reasoning' => $bestResponder['ai_reasoning'] ?? 'Based on proximity, workload, and experience scores.',
-            ],
+            'responders' => $this->offers->choices($incident),
+            'patient' => $patient ? ['name' => $patient->name, 'phone' => $patient->phone] : null,
         ]);
     }
 
     public function assign(Request $request, Incident $incident)
     {
-        $request->validate([
-            'responder_id' => ['nullable', 'exists:users,id'],
+        $validated = $request->validate([
+            'responder_id' => ['nullable', 'integer', 'exists:users,id'],
             'notes' => ['nullable', 'string', 'max:500'],
         ]);
 
-        $responderId = (int) ($request->input('responder_id') ?? $request->user()->id);
+        // Someone else has to accept first, so the answer carries an offer instead of an assignment.
+        if (isset($validated['responder_id']) && (int) $validated['responder_id'] !== $request->user()->id) {
+            $offer = $this->offers->offer($incident, User::findOrFail($validated['responder_id']), $request->user());
 
-        $responderUser = User::with('responder')->find($responderId);
-
-        if (!$responderUser || !$responderUser->isResponderAvailable()) {
-            return response()->json([
-                'message' => 'Responder is not online or available.',
-            ], 409);
+            return IncidentResource::withDetails($incident)->additional(['offer' => new IncidentOfferResource($offer)]);
         }
 
-        $activeAssignmentCount = $incident->assignments()
-            ->whereNotIn('status', [
-                IncidentResponderAssignment::STATUS_COMPLETED,
-                IncidentResponderAssignment::STATUS_CANCELLED,
-            ])->count();
+        $assignment = $this->dispatchService->assign($incident, $request->user(), $validated['notes'] ?? null);
+        $this->offers->sweep();
 
-        $existingAssignment = $incident->assignments()
-            ->where('responder_id', $responderId)
-            ->first();
-
-        if (!$existingAssignment
-            && $incident->responders_required > 0
-            && $activeAssignmentCount >= $incident->responders_required
-        ) {
-            return response()->json([
-                'message' => 'Incident already has the required number of responders.',
-            ], 409);
-        }
-
-        $assignment = DB::transaction(function () use ($incident, $responderId, $request, $existingAssignment) {
-            $assignment = $incident->assignToResponder($responderId);
-
-            if (!$existingAssignment && $incident->status === Incident::STATUS_REPORTED) {
-                $incident->statusUpdates()->create([
-                    'user_id' => $request->user()->id,
-                    'status' => Incident::STATUS_ACKNOWLEDGED,
-                    'notes' => $request->input('notes'),
-                ]);
-            }
-
-            return $assignment;
-        });
-
-        $incident->load([
-            'assignments.responder:id,name,email,role,phone',
-            'statusUpdates.user:id,name,role',
-            'latestStatusUpdate.user:id,name,role',
-        ]);
-
-        broadcast(new IncidentUpdated($incident))->toOthers();
-
-        return (new IncidentResource($incident))
+        return IncidentResource::withDetails($assignment->incident)
             ->additional([
                 'assignment' => new IncidentAssignmentResource($assignment),
             ]);
@@ -392,248 +310,87 @@ class IncidentApiController extends Controller
         $validated = $request->validate([
             'status' => ['required', Rule::in(Incident::allowedStatuses())],
             'notes' => ['nullable', 'string', 'max:500'],
-            'responders_required' => ['nullable', 'integer', 'min:1', 'max:20'],
+            'relies_on_safe_report' => ['sometimes', 'boolean'],
         ]);
 
-        $assignment = $incident->assignments()
-            ->where('responder_id', $request->user()->id)
-            ->first();
+        $incident = $this->dispatchService->changeStatus(
+            $incident,
+            $request->user(),
+            $validated['status'],
+            $validated['notes'] ?? null,
+            (bool) ($validated['relies_on_safe_report'] ?? false)
+        );
+        $this->offers->sweep();
 
-        DB::transaction(function () use ($incident, $validated, $assignment, $request) {
-            $incident->fill([
-                'status' => $validated['status'],
-            ]);
-
-            if (isset($validated['responders_required'])) {
-                $incident->responders_required = (int) $validated['responders_required'];
-            }
-
-            if (in_array($validated['status'], [Incident::STATUS_RESOLVED, Incident::STATUS_CANCELLED], true)) {
-                $incident->completed_at = now();
-            } else {
-                $incident->completed_at = null;
-            }
-
-            $incident->save();
-
-            if ($assignment) {
-                $assignment->status = $this->mapIncidentStatusToAssignment($validated['status']);
-
-                if ($assignment->status === IncidentResponderAssignment::STATUS_COMPLETED) {
-                    $assignment->completed_at = now();
-                }
-
-                $assignment->save();
-            }
-
-            $incident->statusUpdates()->create([
-                'user_id' => $request->user()->id,
-                'status' => $validated['status'],
-                'notes' => $validated['notes'] ?? null,
-            ]);
-        });
-
-        $incident->load([
-            'assignments.responder:id,name,email,role,phone',
-            'statusUpdates.user:id,name,role',
-            'latestStatusUpdate.user:id,name,role',
-        ]);
-
-        broadcast(new IncidentUpdated($incident))->toOthers();
-
-        return new IncidentResource($incident);
+        return IncidentResource::withDetails($incident);
     }
 
-    public function history(Incident $incident)
+    public function withdraw(Request $request, Incident $incident)
     {
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'max:450'],
+        ]);
+
+        $incident = $this->dispatchService->withdraw($incident, $request->user(), $validated['reason']);
+        $this->offers->sweep();
+
+        return IncidentResource::withDetails($incident);
+    }
+
+    public function finish(Request $request, Incident $incident)
+    {
+        $incident = $this->dispatchService->finish($incident, $request->user());
+        $this->offers->sweep();
+
+        return IncidentResource::withDetails($incident);
+    }
+
+    public function requestSupport(Request $request, Incident $incident)
+    {
+        $validated = $request->validate([
+            'responders' => ['required', 'integer', 'min:1', 'max:10'],
+            'note' => ['nullable', 'string', 'max:400'],
+        ]);
+
+        $incident = $this->dispatchService->requestSupport(
+            $incident,
+            $request->user(),
+            (int) $validated['responders'],
+            $validated['note'] ?? null
+        );
+        $this->offers->sweep();
+
+        // Read again, because the search may have found that nobody is free.
+        return IncidentResource::withDetails($incident->refresh());
+    }
+
+    public function cancelSupport(Request $request, Incident $incident)
+    {
+        $incident = $this->dispatchService->cancelSupport($incident, $request->user());
+        $this->offers->sweep();
+
+        return IncidentResource::withDetails($incident);
+    }
+
+    /** An admin got hold of a responder who had gone silent. */
+    public function contacted(
+        Request $request,
+        Incident $incident,
+        IncidentResponderAssignment $assignment,
+        ResponderContact $contact
+    ) {
+        abort_unless($assignment->incident_id === $incident->id, 404);
+
+        return IncidentResource::withDetails($contact->reached($assignment, $request->user()));
+    }
+
+    public function history(Request $request, Incident $incident)
+    {
+        abort_unless($incident->isVisibleTo($request->user()), 403, 'You do not have access to this incident.');
+
         $incident->load(['statusUpdates.user:id,name,role']);
 
         return IncidentStatusUpdateResource::collection($incident->statusUpdates);
-    }
-
-    public function assignNearest(Request $request)
-    {
-        $validated = $request->validate([
-            'responder_lat' => ['required', 'numeric'],
-            'responder_lng' => ['required', 'numeric'],
-            'responder_id' => ['required', 'exists:users,id'],
-        ]);
-
-        $responderLat = $validated['responder_lat'];
-        $responderLng = $validated['responder_lng'];
-        $responderId = $validated['responder_id'];
-
-        $responderUser = User::with('responder')->find($responderId);
-
-        if (!$responderUser || !$responderUser->isResponderAvailable()) {
-            return response()->json([
-                'message' => 'Responder is not online or available.',
-            ], 409);
-        }
-
-        $openStatuses = [
-            Incident::STATUS_REPORTED,
-            Incident::STATUS_ACKNOWLEDGED,
-            Incident::STATUS_EN_ROUTE,
-            Incident::STATUS_ON_SCENE,
-        ];
-
-        $incidentDistanceMap = [];
-
-        foreach (Incident::whereIn('status', $openStatuses)->whereNotNull('latlng')->get() as $incident) {
-            [$incidentLat, $incidentLng] = $this->extractCoordinates($incident->latlng);
-            if ($incidentLat === null || $incidentLng === null) {
-                continue;
-            }
-
-            $incidentDistanceMap[$incident->id] = $this->calculateDistance(
-                $responderLat,
-                $responderLng,
-                $incidentLat,
-                $incidentLng
-            );
-        }
-
-        if (empty($incidentDistanceMap)) {
-            return response()->json(['message' => 'No available incidents'], 404);
-        }
-
-        asort($incidentDistanceMap);
-
-        $candidateIncidentIds = array_keys($incidentDistanceMap);
-
-        $result = DB::transaction(function () use ($candidateIncidentIds, $incidentDistanceMap, $responderId, $openStatuses) {
-            $activeResponderAssignment = IncidentResponderAssignment::query()
-                ->where('responder_id', $responderId)
-                ->whereNotIn('status', [
-                    IncidentResponderAssignment::STATUS_COMPLETED,
-                    IncidentResponderAssignment::STATUS_CANCELLED,
-                ])
-                ->whereHas('incident', function ($query) use ($openStatuses) {
-                    $query->whereIn('status', $openStatuses);
-                })
-                ->with('incident')
-                ->lockForUpdate()
-                ->first();
-
-            if ($activeResponderAssignment?->incident) {
-                return [
-                    'incident' => $activeResponderAssignment->incident,
-                    'assignment' => $activeResponderAssignment,
-                    'distance' => $incidentDistanceMap[$activeResponderAssignment->incident->id] ?? null,
-                    'assignment_status' => 'existing_active',
-                ];
-            }
-
-            foreach ($candidateIncidentIds as $incidentId) {
-                $incident = Incident::query()->whereKey($incidentId)->lockForUpdate()->first();
-
-                if (!$incident || !in_array($incident->status, $openStatuses, true)) {
-                    continue;
-                }
-
-                $activeAssignmentsQuery = IncidentResponderAssignment::query()
-                    ->where('incident_id', $incident->id)
-                    ->whereNotIn('status', [
-                        IncidentResponderAssignment::STATUS_COMPLETED,
-                        IncidentResponderAssignment::STATUS_CANCELLED,
-                    ])
-                    ->lockForUpdate();
-
-                $existingAssignment = (clone $activeAssignmentsQuery)
-                    ->where('responder_id', $responderId)
-                    ->first();
-
-                if ($existingAssignment) {
-                    return [
-                        'incident' => $incident,
-                        'assignment' => $existingAssignment,
-                        'distance' => $incidentDistanceMap[$incident->id] ?? null,
-                        'assignment_status' => 'existing_incident',
-                    ];
-                }
-
-                $requiredResponders = (int) ($incident->responders_required ?? 1);
-
-                if ($requiredResponders > 0 && $activeAssignmentsQuery->count() >= $requiredResponders) {
-                    continue;
-                }
-
-                $shouldCreateAcknowledgedUpdate = $incident->status === Incident::STATUS_REPORTED;
-
-                $assignment = $incident->assignToResponder($responderId);
-
-                if ($shouldCreateAcknowledgedUpdate && $assignment->wasRecentlyCreated) {
-                    $incident->statusUpdates()->create([
-                        'user_id' => null,
-                        'status' => Incident::STATUS_ACKNOWLEDGED,
-                        'notes' => 'Dispatcher auto assignment',
-                    ]);
-                }
-
-                return [
-                    'incident' => $incident,
-                    'assignment' => $assignment,
-                    'distance' => $incidentDistanceMap[$incident->id] ?? null,
-                    'assignment_status' => $assignment->wasRecentlyCreated ? 'created' : 'existing_incident',
-                ];
-            }
-
-            return null;
-        });
-
-        if (!$result) {
-            return response()->json(['message' => 'No suitable incident found'], 404);
-        }
-
-        /** @var \App\Models\Incident $nearestIncident */
-        $nearestIncident = $result['incident'];
-
-        if (!$nearestIncident instanceof Incident) {
-            return response()->json(['message' => 'No suitable incident found'], 404);
-        }
-
-        /** @var \App\Models\IncidentResponderAssignment $assignment */
-        $assignment = $result['assignment'];
-        $distance = $result['distance'];
-        $assignmentStatus = $result['assignment_status'] ?? 'created';
-
-        $nearestIncident->load([
-            'assignments.responder:id,name,email,role,phone',
-            'statusUpdates.user:id,name,role',
-            'latestStatusUpdate.user:id,name,role',
-        ]);
-
-        if ($assignmentStatus === 'created') {
-            broadcast(new IncidentUpdated($nearestIncident))->toOthers();
-        }
-
-        [$lat, $lng] = $this->extractCoordinates($nearestIncident->latlng);
-
-        return response()->json([
-            'incident' => (new IncidentResource($nearestIncident))->resolve(),
-            'distance' => $distance,
-            'assignment' => new IncidentAssignmentResource($assignment),
-            'assignment_status' => $assignmentStatus,
-            'coordinates' => ['lat' => $lat, 'lng' => $lng],
-        ]);
-    }
-
-    private function syncConversationArchiveState(Incident $incident): void
-    {
-        if (!$incident->conversation_id) {
-            return;
-        }
-
-        $shouldArchive = in_array($incident->status, [
-            Incident::STATUS_RESOLVED,
-            Incident::STATUS_CANCELLED,
-        ], true);
-
-        Conversation::whereKey($incident->conversation_id)->update([
-            'is_archived' => $shouldArchive ? 'true' : 'false',
-            'archived_at' => $shouldArchive ? now() : null,
-        ]);
     }
 
     private function calculateDistance(float $lat1, float $lng1, float $lat2, float $lng2): float
@@ -889,17 +646,5 @@ class IncidentApiController extends Controller
         $allowed = Incident::allowedStatuses();
 
         return array_values(array_intersect($allowed, $statuses));
-    }
-
-    private function mapIncidentStatusToAssignment(string $status): string
-    {
-        return match ($status) {
-            Incident::STATUS_EN_ROUTE => IncidentResponderAssignment::STATUS_EN_ROUTE,
-            Incident::STATUS_TRANSPORTING => IncidentResponderAssignment::STATUS_EN_ROUTE,
-            Incident::STATUS_HOSPITAL_TRANSFER, Incident::STATUS_ON_SCENE, Incident::STATUS_NEEDS_SUPPORT => IncidentResponderAssignment::STATUS_ON_SCENE,
-            Incident::STATUS_RESOLVED => IncidentResponderAssignment::STATUS_COMPLETED,
-            Incident::STATUS_CANCELLED => IncidentResponderAssignment::STATUS_CANCELLED,
-            default => IncidentResponderAssignment::STATUS_ASSIGNED,
-        };
     }
 }

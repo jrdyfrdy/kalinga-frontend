@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   Activity,
   AlertCircle,
@@ -8,12 +8,20 @@ import {
   RefreshCw,
   Users,
 } from "lucide-react";
+import { Link } from "react-router-dom";
 import {
   INCIDENT_STATUS_OPTIONS,
   INCIDENT_STATUS_COLORS,
   INCIDENT_STATUS_LABELS,
 } from "../../constants/incidentStatus";
+import {
+  canChangeStatus,
+  getMyStage,
+  isIncidentOpen,
+  isOnIncidentTeam,
+} from "../../lib/incidentRules";
 import { updateIncidentStatus } from "../../services/incidents";
+import { ROUTES } from "../../config/routes";
 
 const formatDateTime = (value) => {
   if (!value) return "—";
@@ -32,12 +40,11 @@ const formatDateTime = (value) => {
 const IncidentCard = ({
   incident,
   assignment,
+  myStage,
   statusValue,
   onStatusChange,
   noteValue,
   onNoteChange,
-  respondersRequired,
-  onRespondersChange,
   onUpdate,
   updating,
 }) => {
@@ -79,17 +86,12 @@ const IncidentCard = ({
               {incident.responders_assigned ?? 0} of{" "}
               {incident.responders_required ?? 1} assigned
             </p>
-            <label className="mt-3 block text-xs font-semibold uppercase tracking-wide text-gray-600">
-              Required count
-            </label>
-            <input
-              type="number"
-              min={1}
-              max={20}
-              value={respondersRequired ?? ""}
-              onChange={(event) => onRespondersChange(event.target.value)}
-              className="mt-1.5 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium focus:border-primary focus:ring-2 focus:ring-primary/20"
-            />
+            {incident.support ? (
+              <p className="mt-2 text-sm text-gray-700">
+                Looking for {incident.support.needed} more
+                {incident.support.note ? `: ${incident.support.note}` : ""}
+              </p>
+            ) : null}
           </div>
 
           <div className="rounded-lg border border-gray-200 bg-gradient-to-br from-gray-50 to-white p-4">
@@ -116,6 +118,18 @@ const IncidentCard = ({
           </div>
         </div>
 
+        {isIncidentOpen(incident) ? (
+          <Link
+            to={ROUTES.RESPONDER.RESPONSE_MODE.replace(
+              ":incidentId",
+              incident.id
+            )}
+            className="block w-full rounded-lg border-2 border-primary px-6 py-3 text-center text-sm font-bold text-primary hover:bg-primary/5"
+          >
+            Open response mode
+          </Link>
+        ) : null}
+
         <div className="space-y-3">
           <label className="block text-sm font-semibold text-gray-800">
             Update status
@@ -125,7 +139,11 @@ const IncidentCard = ({
             onChange={(event) => onStatusChange(event.target.value)}
             className="w-full rounded-lg border border-gray-300 px-4 py-2.5 text-sm font-medium focus:border-primary focus:ring-2 focus:ring-primary/20"
           >
-            {INCIDENT_STATUS_OPTIONS.map((option) => (
+            {INCIDENT_STATUS_OPTIONS.filter(
+              (option) =>
+                option.value === myStage ||
+                canChangeStatus(myStage, option.value)
+            ).map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
               </option>
@@ -200,18 +218,13 @@ const AssignedIncidentStatusPanel = ({
 }) => {
   const [selectedStatus, setSelectedStatus] = useState({});
   const [notesDraft, setNotesDraft] = useState({});
-  const [respondersDraft, setRespondersDraft] = useState({});
   const [updating, setUpdating] = useState({});
   const [activeTab, setActiveTab] = useState("ongoing"); // 'ongoing' | 'resolved'
 
   const assignedIncidents = useMemo(() => {
     if (!currentUserId) return [];
     return incidents.filter((incident) =>
-      Array.isArray(incident.assignments)
-        ? incident.assignments.some(
-            (assignment) => assignment?.responder?.id === currentUserId
-          )
-        : false
+      isOnIncidentTeam(incident, currentUserId)
     );
   }, [incidents, currentUserId]);
 
@@ -234,53 +247,16 @@ const AssignedIncidentStatusPanel = ({
   const displayedIncidents =
     activeTab === "ongoing" ? ongoingIncidents : resolvedIncidents;
 
-  useEffect(() => {
-    setSelectedStatus((prev) => {
-      const next = { ...prev };
-      assignedIncidents.forEach((incident) => {
-        next[incident.id] = prev[incident.id] ?? incident.status;
-      });
-      return next;
-    });
-
-    setRespondersDraft((prev) => {
-      const next = { ...prev };
-      assignedIncidents.forEach((incident) => {
-        next[incident.id] =
-          prev[incident.id] ?? incident.responders_required ?? 1;
-      });
-      return next;
-    });
-  }, [assignedIncidents]);
-
   const handleStatusUpdate = useCallback(
     async (incident) => {
-      const status = selectedStatus[incident.id];
-      if (!status) {
-        window.alert("Please select a status to continue.");
-        return;
-      }
-
-      const rawValue = respondersDraft[incident.id];
-      const respondersRequiredValue =
-        rawValue === undefined || rawValue === null || rawValue === ""
-          ? incident.responders_required ?? 1
-          : Number(rawValue);
-
-      if (
-        !Number.isFinite(respondersRequiredValue) ||
-        respondersRequiredValue < 1
-      ) {
-        window.alert("Responders required must be at least 1.");
-        return;
-      }
+      const status =
+        selectedStatus[incident.id] ?? getMyStage(incident, currentUserId);
 
       setUpdating((prev) => ({ ...prev, [incident.id]: true }));
       try {
         const payload = {
           status,
           notes: notesDraft[incident.id] || undefined,
-          responders_required: Math.max(1, Math.round(respondersRequiredValue)),
         };
 
         const response = await updateIncidentStatus(incident.id, payload);
@@ -289,13 +265,7 @@ const AssignedIncidentStatusPanel = ({
           onIncidentUpdated?.(updatedIncident);
           setSelectedStatus((prev) => ({
             ...prev,
-            [incident.id]: updatedIncident.status,
-          }));
-          setRespondersDraft((prev) => ({
-            ...prev,
-            [incident.id]:
-              updatedIncident.responders_required ??
-              Math.max(1, Math.round(respondersRequiredValue)),
+            [incident.id]: undefined,
           }));
           setNotesDraft((prev) => ({ ...prev, [incident.id]: "" }));
         }
@@ -310,7 +280,7 @@ const AssignedIncidentStatusPanel = ({
         setUpdating((prev) => ({ ...prev, [incident.id]: false }));
       }
     },
-    [notesDraft, onIncidentUpdated, respondersDraft, selectedStatus]
+    [currentUserId, notesDraft, onIncidentUpdated, selectedStatus]
   );
 
   return (
@@ -398,13 +368,15 @@ const AssignedIncidentStatusPanel = ({
               const assignment = incident.assignments?.find(
                 (record) => record?.responder?.id === currentUserId
               );
+              const myStage = getMyStage(incident, currentUserId);
 
               return (
                 <IncidentCard
                   key={incident.id}
                   incident={incident}
                   assignment={assignment}
-                  statusValue={selectedStatus[incident.id]}
+                  myStage={myStage}
+                  statusValue={selectedStatus[incident.id] ?? myStage}
                   onStatusChange={(value) =>
                     setSelectedStatus((prev) => ({
                       ...prev,
@@ -414,13 +386,6 @@ const AssignedIncidentStatusPanel = ({
                   noteValue={notesDraft[incident.id]}
                   onNoteChange={(value) =>
                     setNotesDraft((prev) => ({ ...prev, [incident.id]: value }))
-                  }
-                  respondersRequired={respondersDraft[incident.id]}
-                  onRespondersChange={(value) =>
-                    setRespondersDraft((prev) => ({
-                      ...prev,
-                      [incident.id]: value,
-                    }))
                   }
                   onUpdate={() => handleStatusUpdate(incident)}
                   updating={!!updating[incident.id]}

@@ -15,12 +15,13 @@ import {
 } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
+import { MAP_TILES } from "../../../constants/mapConfig";
 
 const DEFAULT_POSITION = [14.5995, 120.9842];
 
 const STATUS_MODES = {
-  route: ["reported", "acknowledged", "en_route", "needs_support"],
-  hospital: ["on_scene", "transporting", "hospital_transfer", "resolved"],
+  route: ["reported", "acknowledged", "en_route"],
+  hospital: ["on_scene", "transporting", "resolved"],
 };
 
 const iconFactory = (color) =>
@@ -183,10 +184,7 @@ export default function NavigationPanel({
           zoom={13}
           style={{ height: "100%", width: "100%" }}
         >
-          <TileLayer
-            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-          />
+          <TileLayer {...MAP_TILES} />
           {responderPosition ? (
             <Marker position={responderPosition} icon={responderIcon}>
               <Tooltip direction="top" offset={[0, -10]} opacity={1}>

@@ -21,7 +21,8 @@ class IncidentStatusUpdateResource extends JsonResource
             'created_at' => optional($this->created_at)?->toIso8601String(),
             'created_at_human' => optional($this->created_at)?->diffForHumans(),
             'user' => $this->whenLoaded('user', function () {
-                return [
+                // Entries the server writes itself have no user.
+                return !$this->user ? null : [
                     'id' => $this->user->id,
                     'name' => $this->user->name,
                     'role' => $this->user->role,

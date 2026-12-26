@@ -25,9 +25,7 @@ export const STATUS_LABELS = {
   acknowledged: "Dispatch Confirmed",
   en_route: "Responder En Route",
   transporting: "En Route to Hospital",
-  hospital_transfer: "Transferring to Hospital",
   on_scene: "Responder Arrived",
-  needs_support: "Additional Support",
   resolved: "Rescue Complete",
   cancelled: "Cancelled",
 };
@@ -36,9 +34,7 @@ export const STATUS_COLORS = {
   acknowledged: "bg-yellow-500",
   en_route: "bg-blue-500",
   transporting: "bg-cyan-500",
-  hospital_transfer: "bg-cyan-500",
   on_scene: "bg-green-500",
-  needs_support: "bg-orange-500",
   resolved: "bg-gray-500",
   cancelled: "bg-gray-400",
 };
@@ -87,23 +83,18 @@ const STATUS_STEPS = [
     id: 1,
     label: "En Route",
     matchStatuses: ["acknowledged", "en_route"],
-    completedAfter: [
-      "on_scene",
-      "transporting",
-      "hospital_transfer",
-      "resolved",
-    ],
+    completedAfter: ["on_scene", "transporting", "resolved"],
   },
   {
     id: 2,
     label: "At Location",
     matchStatuses: ["on_scene"],
-    completedAfter: ["transporting", "hospital_transfer", "resolved"],
+    completedAfter: ["transporting", "resolved"],
   },
   {
     id: 3,
     label: "To Hospital",
-    matchStatuses: ["transporting", "hospital_transfer", "resolved"],
+    matchStatuses: ["transporting", "resolved"],
     completedAfter: ["resolved"],
   },
 ];
@@ -177,10 +168,12 @@ function DetailContent({
   eta,
   distance,
   responder,
+  others,
   vehicle,
   status,
   hospitalName,
   lastUpdatedAt,
+  footer = null,
 }) {
   const [nowMs, setNowMs] = useState(Date.now());
 
@@ -189,11 +182,7 @@ function DetailContent({
     return () => clearInterval(timer);
   }, []);
 
-  const isToHospital = [
-    "transporting",
-    "hospital_transfer",
-    "resolved",
-  ].includes(status);
+  const isToHospital = ["transporting", "resolved"].includes(status);
 
   const updatedLabel = useMemo(
     () => formatRelativeUpdate(lastUpdatedAt, nowMs),
@@ -250,6 +239,11 @@ function DetailContent({
           <p className="text-sm font-medium text-gray-600">
             {vehicle?.plate_number || "Plate No: ---"}
           </p>
+          {others > 0 && (
+            <p className="text-sm font-medium text-gray-900">
+              and {others} more {others === 1 ? "responder" : "responders"}
+            </p>
+          )}
         </div>
       </div>
 
@@ -288,6 +282,8 @@ function DetailContent({
           </span>
         )}
       </div>
+
+      {footer}
     </div>
   );
 }
@@ -298,11 +294,7 @@ function MobileBottomSheet(props) {
   const { eta, distance, status } = props;
   const [expanded, setExpanded] = useState(false);
 
-  const isToHospital = [
-    "transporting",
-    "hospital_transfer",
-    "resolved",
-  ].includes(status);
+  const isToHospital = ["transporting", "resolved"].includes(status);
 
   return (
     <div
@@ -424,19 +416,23 @@ export default function RescueDetailPanel({
   eta,
   distance,
   responder,
+  others,
   vehicle,
   status,
   hospitalName,
   lastUpdatedAt,
+  footer = null,
 }) {
   const sharedProps = {
     eta,
     distance,
     responder,
+    others,
     vehicle,
     status,
     hospitalName,
     lastUpdatedAt,
+    footer,
   };
 
   return (

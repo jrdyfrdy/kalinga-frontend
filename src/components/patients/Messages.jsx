@@ -31,7 +31,11 @@ import EchoClient, {
 import chatService from "../../services/chatService";
 import { useAuth } from "../../context/AuthContext";
 import { useRealtime } from "../../context/RealtimeContext";
-import { getCurrentLocation, buildMapsLink } from "../../utils/location";
+import { useActiveRescue } from "../../hooks/useActiveRescue";
+import { startSos } from "../../services/sosService";
+import { buildMapsLink } from "../../utils/location";
+import SafeReport from "./SafeReport";
+import SosNotice from "./SosNotice";
 
 /**
  * Tab/View Selector for the Main Content Area
@@ -1160,6 +1164,27 @@ export default function MessagesContact() {
   });
   const emergencyInFlightRef = useRef(false);
   const lastEmergencyTriggerRef = useRef(null);
+  const {
+    waitingSos,
+    hasActiveRescue,
+    incident: rescueIncident,
+    responder,
+    mutate: refreshRescue,
+  } = useActiveRescue({ refreshInterval: 10000 });
+  const wasWaitingRef = useRef(false);
+
+  // Tell a waiting patient as soon as someone is assigned.
+  useEffect(() => {
+    if (hasActiveRescue && wasWaitingRef.current) {
+      setEmergencyAction({
+        status: "success",
+        message: responder?.name ? `${responder.name} has your SOS.` : null,
+      });
+    } else if (wasWaitingRef.current && !waitingSos) {
+      setEmergencyAction({ status: "idle", message: null });
+    }
+    wasWaitingRef.current = Boolean(waitingSos);
+  }, [waitingSos, hasActiveRescue, responder?.name]);
 
   useEffect(() => {
     selectedConversationIdRef.current = selectedConversationId;
@@ -1172,7 +1197,7 @@ export default function MessagesContact() {
 
     const timer = setTimeout(() => {
       setEmergencyAction({ status: "idle", message: null });
-    }, 6000);
+    }, 10000);
 
     return () => clearTimeout(timer);
   }, [emergencyAction.status]);
@@ -1699,6 +1724,18 @@ export default function MessagesContact() {
     );
   }, [conversationsWithPresence, selectedConversationId]);
 
+  // A reload forgets emergencyAction, but the server still knows the SOS is waiting.
+  const sosStatus =
+    emergencyAction.status === "idle" && waitingSos
+      ? "waiting"
+      : emergencyAction.status;
+
+  // A new SOS that is being sent, or was not sent, matters more than an earlier safe report.
+  const safeReport = ["loading", "error"].includes(sosStatus)
+    ? null
+    : (waitingSos?.safe_report ?? rescueIncident?.safe_report ?? null);
+  const canReportSafe = ["waiting", "success"].includes(sosStatus);
+
   const isDetailViewActive =
     !!selectedConversation || activeTab !== MainContentTabs.INBOX;
 
@@ -2073,8 +2110,6 @@ export default function MessagesContact() {
 
         if (options.emergencyPayload) {
           requestPayload.emergency_payload = options.emergencyPayload;
-          const dispatchTime = Date.now();
-          console.log(`[SOS DISPATCH] Payload sent at: ${dispatchTime}`);
         }
 
         const payload = await chatService.sendMessage(requestPayload);
@@ -2161,81 +2196,7 @@ export default function MessagesContact() {
           });
         }
 
-        if (payload.autoReply?.message && payload.autoReply?.conversation) {
-          const autoConversation = normalizeConversation(
-            payload.autoReply.conversation,
-            user?.id ?? null,
-          );
-
-          const autoMessage = normalizeMessage(
-            payload.autoReply.message,
-            payload.autoReply.message.sender ?? "",
-            user?.id ?? null,
-          );
-
-          setConversations((prev) => {
-            let found = false;
-
-            const mapped = prev.map((conv) => {
-              if (!isSameConversation(conv, autoConversation)) {
-                return conv;
-              }
-
-              found = true;
-
-              const messageExists = conv.messages.some(
-                (msg) => msg.id === autoMessage.id,
-              );
-
-              if (messageExists) {
-                return conv;
-              }
-
-              const updatedParticipant =
-                autoConversation.participant ?? conv.participant;
-
-              const updatedParticipants =
-                Array.isArray(autoConversation.participants) &&
-                autoConversation.participants.length
-                  ? autoConversation.participants
-                  : conv.participants;
-
-              const messages = [...conv.messages, autoMessage];
-
-              return {
-                ...conv,
-                id: autoConversation.id ?? conv.id,
-                conversationId:
-                  autoConversation.conversationId ?? conv.conversationId,
-                // Preserve incident tracking from the new conversation data
-                activeIncidentId:
-                  autoConversation.activeIncidentId ?? conv.activeIncidentId,
-                incidentStatus:
-                  autoConversation.incidentStatus ?? conv.incidentStatus,
-                participant: updatedParticipant,
-                participants: updatedParticipants,
-                lastMessage: autoMessage.text,
-                lastMessageTime: autoMessage.timestamp,
-                messages,
-              };
-            });
-
-            const nextConversations = !found
-              ? [
-                  ...mapped,
-                  {
-                    ...autoConversation,
-                    messages: autoConversation.messages?.length
-                      ? autoConversation.messages
-                      : [autoMessage],
-                    unreadCount: autoConversation.unreadCount ?? 0,
-                  },
-                ]
-              : mapped;
-
-            return sortConversationsByRecency(nextConversations);
-          });
-        }
+        return payload;
       } catch (error) {
         setConversations((prev) =>
           prev.map((conv) => {
@@ -2267,6 +2228,15 @@ export default function MessagesContact() {
     [user],
   );
 
+  // Read after the waits below, because neither list has loaded when the screen first opens.
+  const latestContactsRef = useRef({ conversations: [], onlineUsers: [] });
+  useEffect(() => {
+    latestContactsRef.current = {
+      conversations: conversationsWithPresence,
+      onlineUsers,
+    };
+  }, [conversationsWithPresence, onlineUsers]);
+
   const triggerEmergencyConversation = useCallback(
     async (options = {}) => {
       if (!user) {
@@ -2282,39 +2252,54 @@ export default function MessagesContact() {
       }
 
       emergencyInFlightRef.current = true;
-      setEmergencyAction({
-        status: "loading",
-        message: "Contacting responders with your SOS...",
-      });
+      setEmergencyAction({ status: "loading", message: null });
       setCategoryFilter("Emergency");
       setActiveTab(MainContentTabs.INBOX);
 
-      const realtimeResult = await ensureConnected();
+      // Says only what the server confirmed: help is coming when someone is assigned, not before.
+      const showReceipt = (receipt) => {
+        setEmergencyAction(
+          receipt?.responder
+            ? {
+                status: "success",
+                message: `${receipt.responder.name} has your SOS.`,
+              }
+            : { status: "waiting", message: null },
+        );
+        refreshRescue();
+      };
+
+      const triggeredAt = options.triggeredAt ?? new Date().toISOString();
+      const sos = startSos(triggeredAt);
+      sos.recorded.then(showReceipt, () => {});
+
+      const realtimeReady = ensureConnected();
+
+      let receipt;
+      try {
+        receipt = await sos.completed;
+      } catch (error) {
+        console.error("SOS could not be sent", error);
+        setEmergencyAction({ status: "error", message: null });
+        emergencyInFlightRef.current = false;
+        return;
+      }
+      showReceipt(receipt);
+
+      const located = await sos.located;
+      const locationInfo = located.ok ? located.coords : null;
+      const locationErrorMessage = located.ok ? null : located.error;
+
+      // The SOS is safely recorded. What follows only opens a chat about it.
+      const realtimeResult = await realtimeReady;
       if (!realtimeResult?.ok) {
         console.warn(
           "Realtime connection not ready for emergency alert",
           realtimeResult,
         );
       }
-
-      const triggeredAt = options.triggeredAt ?? new Date().toISOString();
-
-      let locationInfo = options.location ?? null;
-      let locationErrorMessage = options.locationError ?? null;
-
-      if (!locationInfo && !options.skipGeolocation) {
-        try {
-          const result = await getCurrentLocation({ timeout: 12000 });
-          if (result.ok) {
-            locationInfo = result.coords;
-          } else {
-            locationErrorMessage = result.error;
-          }
-        } catch (error) {
-          locationErrorMessage =
-            error?.message || "Unable to retrieve location automatically.";
-        }
-      }
+      const { conversations: currentConversations, onlineUsers } =
+        latestContactsRef.current;
 
       let latNumber = null;
       let lngNumber = null;
@@ -2453,7 +2438,7 @@ export default function MessagesContact() {
       // Find an existing NON-archived emergency conversation that has an ACTIVE incident.
       // We should NOT reuse conversations that have resolved/cancelled incidents,
       // as those should start fresh with a new incident.
-      const emergencyConversation = conversationsWithPresence.find(
+      const emergencyConversation = currentConversations.find(
         (conv) =>
           conv.category === "Emergency" &&
           conv.activeIncidentId &&
@@ -2461,7 +2446,7 @@ export default function MessagesContact() {
       );
 
       // Fallback: find any non-archived responder conversation without resolved incidents
-      const responderConversation = conversationsWithPresence.find(
+      const responderConversation = currentConversations.find(
         (conv) =>
           typeof conv.participant?.role === "string" &&
           conv.participant.role.toLowerCase() === "responder" &&
@@ -2482,7 +2467,7 @@ export default function MessagesContact() {
 
       let targetConversation = null;
       if (options.conversationId) {
-        targetConversation = conversationsWithPresence.find(
+        targetConversation = currentConversations.find(
           (conv) => conv.id === options.conversationId,
         );
       }
@@ -2491,7 +2476,15 @@ export default function MessagesContact() {
         targetConversation = null;
       }
 
-      if (!targetConversation) {
+      if (receipt.responder) {
+        // Someone is already assigned, so this belongs in the chat with them.
+        targetConversation =
+          currentConversations.find(
+            (conv) =>
+              !conv.isArchived &&
+              Number(conv.participant?.id) === receipt.responder.id,
+          ) ?? null;
+      } else if (!targetConversation) {
         targetConversation =
           emergencyConversation ?? responderConversation ?? null;
       }
@@ -2515,6 +2508,7 @@ export default function MessagesContact() {
 
       const candidateReceiverId =
         options.receiverId ??
+        receipt.responder?.id ??
         targetConversation?.participant?.id ??
         sanitizedPresenceResponderId ??
         envReceiverId;
@@ -2522,11 +2516,7 @@ export default function MessagesContact() {
       const receiverId = Number(candidateReceiverId);
 
       if (!Number.isFinite(receiverId) || receiverId <= 0) {
-        setEmergencyAction({
-          status: "error",
-          message:
-            "No responder contact is available. Please call your local emergency number.",
-        });
+        // Nobody to open a chat with yet. The notice already says the SOS is waiting.
         emergencyInFlightRef.current = false;
         return;
       }
@@ -2535,6 +2525,7 @@ export default function MessagesContact() {
 
       const responderName =
         options.receiverName ??
+        receipt.responder?.name ??
         targetConversation?.participant?.name ??
         presenceResponder?.name ??
         presenceResponder?.user?.name ??
@@ -2629,31 +2620,21 @@ export default function MessagesContact() {
       setSelectedConversationId(preparedConversation.id);
 
       try {
-        await handleSendMessage(preparedConversation, messageText, {
+        const sent = await handleSendMessage(preparedConversation, messageText, {
           emergencyPayload,
         });
-        setEmergencyAction({
-          status: "success",
-          message: "Emergency alert sent to responders.",
-        });
+        if (sent?.sos) showReceipt(sent.sos);
       } catch (error) {
-        console.error("Failed to dispatch emergency SOS", error);
-        setEmergencyAction({
-          status: "error",
-          message:
-            error?.response?.data?.message ||
-            error?.message ||
-            "Unable to send emergency alert. Please try again.",
-        });
+        // The failed message shows in the chat; the SOS itself is already recorded.
+        console.error("Failed to open the SOS chat", error);
       } finally {
         emergencyInFlightRef.current = false;
       }
     },
     [
       user,
-      conversationsWithPresence,
-      onlineUsers,
       handleSendMessage,
+      refreshRescue,
       ensureConnected,
       setConversations,
       setCategoryFilter,
@@ -2686,10 +2667,7 @@ export default function MessagesContact() {
 
     lastEmergencyTriggerRef.current = triggerId;
 
-    triggerEmergencyConversation({
-      ...emergencyState,
-      skipGeolocation: Boolean(emergencyState.location),
-    });
+    triggerEmergencyConversation(emergencyState);
 
     const nextState = location.state?.filterCategory
       ? { filterCategory: location.state.filterCategory }
@@ -2857,6 +2835,26 @@ export default function MessagesContact() {
         </h1>
       </header> */}
 
+      {(sosStatus !== "idle" || safeReport) && (
+        <div className="shrink-0 mb-4 space-y-2">
+          {!safeReport && (
+            <SosNotice
+              status={sosStatus}
+              message={emergencyAction.message}
+              onRetry={() => triggerEmergencyConversation()}
+            />
+          )}
+          {(safeReport || canReportSafe) && (
+            <SafeReport
+              incidentId={waitingSos?.incident_id ?? rescueIncident?.id}
+              stage={waitingSos ? "reported" : rescueIncident?.status}
+              report={safeReport}
+              onChanged={refreshRescue}
+            />
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 flex-1 min-h-0">
         {/* Left Column: Conversation List and Navigation */}
         <aside
@@ -2865,48 +2863,6 @@ export default function MessagesContact() {
           }`}
         >
           <div className="bg-white p-4 rounded-xl shadow-xl border flex flex-col min-h-0 flex-1">
-            {emergencyAction.status !== "idle" && (
-              <div
-                className={`shrink-0 mb-4 flex items-start gap-3 rounded-xl border p-3 text-sm ${
-                  emergencyAction.status === "error"
-                    ? "border-red-200 bg-red-50 text-red-700"
-                    : emergencyAction.status === "loading"
-                      ? "border-amber-200 bg-amber-50 text-amber-700"
-                      : "border-green-200 bg-green-50 text-green-700"
-                }`}
-              >
-                {emergencyAction.status === "loading" ? (
-                  <Loader2 size={18} className="mt-1 animate-spin" />
-                ) : (
-                  <Zap
-                    size={18}
-                    className={`mt-1 ${
-                      emergencyAction.status === "error"
-                        ? "text-red-500"
-                        : "text-green-600"
-                    }`}
-                  />
-                )}
-                <div>
-                  <p className="font-semibold mb-0.5">
-                    {emergencyAction.status === "loading"
-                      ? "Dispatching emergency alert..."
-                      : emergencyAction.status === "success"
-                        ? "Emergency alert sent"
-                        : "Emergency alert failed"}
-                  </p>
-                  <p className="text-xs leading-snug">
-                    {emergencyAction.message ||
-                      (emergencyAction.status === "loading"
-                        ? "Contacting responders with your emergency details."
-                        : emergencyAction.status === "success"
-                          ? "A responder has been notified and will follow up shortly."
-                          : "Unable to notify responders automatically. Please try again or call your local emergency hotline.")}
-                  </p>
-                </div>
-              </div>
-            )}
-
             <div className="shrink-0 space-y-2 mb-4">
               <button
                 onClick={navigateToInbox}

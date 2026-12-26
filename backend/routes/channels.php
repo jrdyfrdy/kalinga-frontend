@@ -16,9 +16,8 @@ Broadcast::channel('incidents', function ($user) {
         return false;
     }
 
-    $allowedRoles = ['admin', 'responder', 'logistics', 'patient'];
-
-    return in_array($user->role, $allowedRoles, true)
+    // Carries every incident, so patients must not join. They follow their own on incident.{id}.tracking.
+    return in_array($user->role, Incident::STAFF_ROLES, true)
         ? ['id' => $user->id, 'name' => $user->name, 'role' => $user->role]
         : false;
 });
@@ -30,6 +29,9 @@ Broadcast::channel('chat.user.{userId}', function ($user, $userId) {
 
     return ['id' => $user->id, 'name' => $user->name, 'role' => $user->role];
 });
+
+// Offers to take an incident, sent to the one responder who is asked.
+Broadcast::channel('responder.{userId}.offers', fn ($user, $userId) => (int) $user->id === (int) $userId);
 
 Broadcast::channel('chat.group.{groupId}', function ($user, $groupId) {
     if (!method_exists($user, 'groups')) {

@@ -35,6 +35,8 @@ export const authService = {
    */
   async logout() {
     try {
+      // Stops new offers now, instead of when the last check-in runs out.
+      await api.post("/presence/offline").catch(() => {});
       await api.post("/logout");
     } finally {
       localStorage.removeItem("token");

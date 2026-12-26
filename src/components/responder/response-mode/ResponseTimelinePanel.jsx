@@ -38,6 +38,11 @@ export default function ResponseTimelinePanel({ incident }) {
                         : "")}
                   </span>
                 </div>
+                {entry.user?.name && (
+                  <p className="text-xs text-gray-600 mt-1">
+                    {entry.user.name}
+                  </p>
+                )}
                 {entry.notes && (
                   <p className="text-xs text-gray-600 mt-1">{entry.notes}</p>
                 )}

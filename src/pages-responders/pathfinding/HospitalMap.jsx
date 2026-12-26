@@ -5,7 +5,7 @@ import React, {
   useCallback,
   useMemo,
 } from "react";
-import { KALINGA_CONFIG } from "../../constants/mapConfig";
+import { KALINGA_CONFIG, MAP_TILES } from "../../constants/mapConfig";
 import { useAuth } from "../../context/AuthContext";
 import Layout from "../../layouts/Layout";
 import LocationSimulator from "../../components/maps/LocationSimulator";
@@ -349,28 +349,9 @@ export default function HospitalMap({ embedded = false, className = "" }) {
         maxBoundsViscosity: 1.0,
       });
 
-      // Use CartoDB tiles for better visibility
-      L.tileLayer(
-        "https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png",
-        {
-          attribution:
-            '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-          maxZoom: 18,
-          minZoom: 6,
-          subdomains: "abcd",
-        },
-      ).addTo(leafletMap);
-
-      // Add road labels overlay
-      L.tileLayer(
-        "https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png",
-        {
-          attribution: "",
-          maxZoom: 18,
-          minZoom: 6,
-          subdomains: "abcd",
-        },
-      ).addTo(leafletMap);
+      L.tileLayer(MAP_TILES.url, { ...MAP_TILES, minZoom: 6 }).addTo(
+        leafletMap,
+      );
 
       setMap(leafletMap);
 

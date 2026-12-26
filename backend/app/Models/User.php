@@ -159,6 +159,11 @@ class User extends Authenticatable
         return $this->hasMany(IncidentResponderAssignment::class, 'responder_id');
     }
 
+    public function offers(): HasMany
+    {
+        return $this->hasMany(IncidentOffer::class, 'responder_id');
+    }
+
     public function incidentStatusUpdates(): HasMany
     {
         return $this->hasMany(IncidentStatusUpdate::class);

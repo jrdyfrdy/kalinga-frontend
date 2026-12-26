@@ -1,10 +1,10 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect } from "react";
 import { AlertCircle } from "lucide-react";
 import { EmergencyPopup } from "../emergency-sos/PopUp";
 import { useToast } from "@/hooks/use-toast";
-import { useNavigate } from "react-router-dom";
 import RescueChatFab from "./rescue/RescueChatFab";
-import api from "../../services/api";
+import { useActiveRescue } from "../../hooks/useActiveRescue";
+import { useSendSos } from "../../hooks/useSendSos";
 
 /**
  * EmergencyFab — global floating action button for patient pages.
@@ -23,70 +23,18 @@ export default function EmergencyFab({
 } = {}) {
   const [showPopup, setShowPopup] = useState(false);
   const { toast } = useToast();
-  const navigate = useNavigate();
+  const sendSos = useSendSos();
 
   // --- Active-rescue detection (auto-switch to Chat FAB) ---
-  const [detectedIncidentId, setDetectedIncidentId] = useState(null);
-  const [pendingEmergencyAt, setPendingEmergencyAt] = useState(() => {
-    if (typeof window === "undefined") return null;
-    const raw = window.sessionStorage.getItem("pendingEmergencyAt");
-    if (!raw) return null;
-    const parsed = Number(raw);
-    return Number.isFinite(parsed) ? parsed : null;
+  // The SOS button stays until someone is actually assigned: pressing it again updates the same
+  // incident, and it must still be there if the first attempt failed.
+  const { incident } = useActiveRescue({
+    enabled: !propIncidentId,
+    refreshInterval: 10000,
   });
+  const activeIncidentId = propIncidentId ?? incident?.id ?? null;
 
-  const persistPendingEmergency = useCallback((timestamp) => {
-    setPendingEmergencyAt(timestamp);
-    if (typeof window !== "undefined") {
-      if (timestamp) {
-        window.sessionStorage.setItem("pendingEmergencyAt", String(timestamp));
-      } else {
-        window.sessionStorage.removeItem("pendingEmergencyAt");
-      }
-    }
-  }, []);
-
-  const syncActiveIncident = useCallback(async () => {
-    if (propIncidentId) {
-      setDetectedIncidentId(propIncidentId);
-      persistPendingEmergency(null);
-      return;
-    }
-
-    try {
-      const res = await api.get("/rescue/active");
-      if (res.data?.has_active_rescue) {
-        setDetectedIncidentId(res.data?.data?.incident?.id ?? null);
-        persistPendingEmergency(null);
-      } else {
-        setDetectedIncidentId(null);
-      }
-    } catch {
-      // Silently ignore — keep existing UI state
-    }
-  }, [propIncidentId, persistPendingEmergency]);
-
-  useEffect(() => {
-    syncActiveIncident();
-
-    const intervalId = window.setInterval(syncActiveIncident, 10000);
-    const onFocus = () => syncActiveIncident();
-    window.addEventListener("focus", onFocus);
-
-    return () => {
-      window.clearInterval(intervalId);
-      window.removeEventListener("focus", onFocus);
-    };
-  }, [syncActiveIncident]);
-
-  const activeIncidentId = propIncidentId ?? detectedIncidentId;
-  const hasPendingEmergency = useMemo(() => {
-    if (!pendingEmergencyAt) return false;
-    // Show Chat for up to 10 minutes after reporting while incident assignment syncs.
-    return Date.now() - pendingEmergencyAt < 10 * 60 * 1000;
-  }, [pendingEmergencyAt]);
-
-  const targetMode = activeIncidentId || hasPendingEmergency ? "chat" : "sos";
+  const targetMode = activeIncidentId ? "chat" : "sos";
   const [renderMode, setRenderMode] = useState(targetMode);
   const [isAnimatingOut, setIsAnimatingOut] = useState(false);
 
@@ -106,60 +54,9 @@ export default function EmergencyFab({
     ? "opacity-0 scale-95"
     : "opacity-100 scale-100";
 
-  // --- Standard Emergency SOS logic ---
-  const resolveLocation = () =>
-    new Promise((resolve) => {
-      if (typeof navigator === "undefined" || !navigator.geolocation) {
-        resolve({ error: "Geolocation is not supported on this device." });
-        return;
-      }
-      navigator.geolocation.getCurrentPosition(
-        (position) =>
-          resolve({
-            location: {
-              latitude: position.coords.latitude,
-              longitude: position.coords.longitude,
-              accuracy: position.coords.accuracy,
-            },
-          }),
-        (error) =>
-          resolve({
-            error:
-              error?.message ||
-              "Unable to access location automatically. Please share it manually if prompted.",
-          }),
-        { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 },
-      );
-    });
-
-  const handleEmergencySend = async () => {
+  const handleEmergencySend = () => {
     setShowPopup(false);
-    const triggeredAt = new Date().toISOString();
-    persistPendingEmergency(Date.now());
-
-    let locationPayload = { location: null, error: null };
-    try {
-      locationPayload = await resolveLocation();
-    } catch (error) {
-      locationPayload = {
-        error:
-          error?.message ||
-          "Unable to access location automatically. Please share it manually if prompted.",
-      };
-    }
-    navigate("/patient/messages", {
-      state: {
-        startEmergencyChat: {
-          triggeredAt,
-          ...(locationPayload.location
-            ? { location: locationPayload.location }
-            : {}),
-          ...(locationPayload.error
-            ? { locationError: locationPayload.error }
-            : {}),
-        },
-      },
-    });
+    sendSos();
   };
 
   const handleEmergencyCancel = () => {

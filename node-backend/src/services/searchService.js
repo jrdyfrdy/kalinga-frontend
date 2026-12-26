@@ -3,7 +3,7 @@ import pool from '../config/db.js';
 /**
  * Global search across hospitals, incidents, responders, and reports.
  */
-const globalSearch = async (q) => {
+const globalSearch = async (q, { isStaff = false } = {}) => {
   if (!q || q.trim().length < 2) {
     return { hospitals: [], incidents: [], responders: [], reports: [] };
   }
@@ -16,18 +16,22 @@ const globalSearch = async (q) => {
        FROM hospitals WHERE name ILIKE $1 LIMIT 5`,
       [term]
     ),
-    pool.query(
-      `SELECT id, type, status, location, description, created_at
-       FROM incidents
-       WHERE type ILIKE $1 OR description ILIKE $1 OR location ILIKE $1
-       LIMIT 5`,
-      [term]
-    ),
-    pool.query(
-      `SELECT id, responder_code, full_name, status
-       FROM responders WHERE full_name ILIKE $1 LIMIT 5`,
-      [term]
-    ),
+    isStaff
+      ? pool.query(
+          `SELECT id, type, status, location, description, created_at
+           FROM incidents
+           WHERE type ILIKE $1 OR description ILIKE $1 OR location ILIKE $1
+           LIMIT 5`,
+          [term]
+        )
+      : { rows: [] },
+    isStaff
+      ? pool.query(
+          `SELECT id, responder_code, full_name, status
+           FROM responders WHERE full_name ILIKE $1 LIMIT 5`,
+          [term]
+        )
+      : { rows: [] },
     pool.query(
       `SELECT id, title, hospital_name, severity, created_at
        FROM hospital_reports

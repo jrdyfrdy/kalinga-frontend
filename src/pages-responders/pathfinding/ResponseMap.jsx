@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
-import { KALINGA_CONFIG } from "../../constants/mapConfig";
+import { KALINGA_CONFIG, MAP_TILES } from "../../constants/mapConfig";
 import { useAuth } from "../../context/AuthContext";
+import { getResponderTeam } from "../../lib/incidentRules";
 import Layout from "../../layouts/Layout";
 
 // Leaflet CSS is imported in index.css
@@ -11,7 +12,6 @@ const INCIDENT_STATUS_STYLES = {
   en_route: { color: "#2563eb", fillColor: "#dbeafe" },
   transporting: { color: "#0f766e", fillColor: "#ccfbf1" },
   on_scene: { color: "#7c3aed", fillColor: "#ede9fe" },
-  needs_support: { color: "#ca8a04", fillColor: "#fef08a" },
   resolved: { color: "#16a34a", fillColor: "#dcfce7" },
   cancelled: { color: "#6b7280", fillColor: "#e5e7eb" },
 };
@@ -794,28 +794,9 @@ export default function ResponseMap({ embedded = false, className = "" }) {
         maxBoundsViscosity: 1.0,
       });
 
-      // Use CartoDB tiles for better road visibility
-      Leaflet.tileLayer(
-        "https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png",
-        {
-          attribution:
-            '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-          maxZoom: 18,
-          minZoom: 6,
-          subdomains: "abcd",
-        },
-      ).addTo(leafletMap);
-
-      // Add road labels overlay
-      Leaflet.tileLayer(
-        "https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png",
-        {
-          attribution: "",
-          maxZoom: 18,
-          minZoom: 6,
-          subdomains: "abcd",
-        },
-      ).addTo(leafletMap);
+      Leaflet.tileLayer(MAP_TILES.url, { ...MAP_TILES, minZoom: 6 }).addTo(
+        leafletMap,
+      );
 
       setMap(leafletMap);
 
@@ -1245,7 +1226,6 @@ export default function ResponseMap({ embedded = false, className = "" }) {
       en_route: "En Route to Incident",
       on_scene: "On Scene",
       transporting: "En Route to Hospital",
-      needs_support: "Needs Support",
       resolved: "Resolved",
       cancelled: "Cancelled",
     };
@@ -1280,12 +1260,11 @@ export default function ResponseMap({ embedded = false, className = "" }) {
 
         const respondersAssigned = incident.responders_assigned ?? 0;
         const respondersRequired = incident.responders_required ?? 1;
-        const assignedNames = Array.isArray(incident.assignments)
-          ? incident.assignments
-              .map((assignment) => assignment?.responder?.name)
-              .filter(Boolean)
-              .join(", ") || "Unassigned"
-          : "Unassigned";
+        const assignedNames =
+          getResponderTeam(incident)
+            .map((assignment) => assignment?.responder?.name)
+            .filter(Boolean)
+            .join(", ") || "Unassigned";
 
         marker.bindPopup(`
                     <div>
@@ -1823,63 +1802,6 @@ export default function ResponseMap({ embedded = false, className = "" }) {
 
     // Clear route from map
     clearAllRoutes();
-  };
-
-  const assignNearestIncident = async () => {
-    if (!userLocation) {
-      alert("User location not available.");
-      return;
-    }
-
-    try {
-      const response = await fetch(
-        `${KALINGA_CONFIG.API_BASE_URL}/api/incidents/assign-nearest`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-            Authorization: `Bearer ${localStorage.getItem("token")}`,
-          },
-          body: JSON.stringify({
-            responder_lat: userLocation.lat,
-            responder_lng: userLocation.lng,
-            responder_id: user.id,
-          }),
-        },
-      );
-
-      const data = await response.json();
-
-      if (data.incident) {
-        // Ask user if they want to start navigation
-        const startNavigation = window.confirm(
-          `Assigned to ${data.incident.type} at ${
-            data.incident.location
-          }\nDistance: ${data.distance.toFixed(
-            2,
-          )} km\n\nStart turn-by-turn navigation?`,
-        );
-
-        drawRoute(
-          parseFloat(data.incident.lat),
-          parseFloat(data.incident.lng),
-          true,
-          startNavigation,
-        );
-
-        // Refresh incidents list
-        if (map) {
-          const L = await import("leaflet");
-          fetchIncidents(map, L.default);
-        }
-      } else {
-        alert(data.message || "No incidents available for assignment.");
-      }
-    } catch (error) {
-      console.error("Error:", error);
-      alert("Error assigning incident.");
-    }
   };
 
   const toggleBlockadeReporting = () => {
@@ -2464,18 +2386,6 @@ export default function ResponseMap({ embedded = false, className = "" }) {
                 <span className="text-xs">Incidents</span>
               </button>
 
-              {/* Auto-Assign Nearest */}
-              <button
-                onClick={() => {
-                  assignNearestIncident();
-                  setBlockadeReportingMode(false);
-                }}
-                className="flex flex-col items-center p-2 rounded-lg text-gray-600 hover:bg-green-50"
-              >
-                <span className="text-lg mb-1">🎯</span>
-                <span className="text-xs">Assign</span>
-              </button>
-
               {/* Road Issues Button */}
               <button
                 onClick={() => {
@@ -2635,12 +2545,6 @@ export default function ResponseMap({ embedded = false, className = "" }) {
 
             {/* Action Buttons */}
             <div className="mb-4 space-y-2">
-              <button
-                onClick={assignNearestIncident}
-                className="w-full bg-green-600 hover:bg-green-700 text-white px-4 py-3 rounded-lg text-sm"
-              >
-                🚨 Auto-Assign Nearest
-              </button>
               <button
                 onClick={toggleBlockadeReporting}
                 className={`w-full px-4 py-3 rounded-lg text-sm ${

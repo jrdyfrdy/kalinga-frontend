@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\GeminiController;
 use App\Http\Controllers\Api\RoadBlockadeController;
 use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\ChatController;
+use App\Http\Controllers\Api\SosController;
 use App\Http\Controllers\Api\RouteLogController;
 use App\Http\Controllers\Api\ResponderTrackingController;
 use App\Http\Controllers\Api\IncidentTelemetryController;
@@ -23,6 +24,7 @@ use App\Http\Controllers\Api\LogisticsStatusController;
 use App\Http\Controllers\Api\ResponderController;
 use App\Http\Controllers\Api\AssetController;
 use App\Http\Controllers\Api\LogisticsController;
+use App\Http\Controllers\Api\OfferController;
 use App\Http\Controllers\Api\PresenceController;
 
 use App\Http\Controllers\Api\ForecastController;
@@ -220,8 +222,7 @@ Route::middleware(['auth:sanctum'])->post('/debug/broadcast-auth', function (Req
 
     // presence-incidents
     if ($channel === 'presence-incidents') {
-        $allowedRoles = ['admin', 'responder', 'logistics', 'patient'];
-        $isAllowed = in_array($user->role, $allowedRoles, true);
+        $isAllowed = in_array($user->role, \App\Models\Incident::STAFF_ROLES, true);
         $decision = [
             'ok' => $isAllowed,
             'reason' => $isAllowed ? 'role allowed for incidents presence channel' : 'role not permitted',
@@ -452,7 +453,7 @@ Route::middleware(['auth:sanctum'])->group(function () {
         });
     });
 
-    // Shared read-only situational awareness (patients need visibility too)
+    // Shared read-only situational awareness (patients see only the incidents they reported)
     Route::middleware(['role:admin,responder,logistics,patient'])->group(function () {
         Route::get('/incidents', [IncidentApiController::class, 'index']);
         Route::get('/incidents/{incident}', [IncidentApiController::class, 'show']);
@@ -475,18 +476,32 @@ Route::middleware(['auth:sanctum'])->group(function () {
         Route::get('/incidents/{incident}/hospital-recommendations', [IncidentApiController::class, 'hospitalRecommendations']);
         Route::post('/incidents/{incident}/assign', [IncidentApiController::class, 'assign']);
         Route::post('/incidents/{incident}/status', [IncidentApiController::class, 'updateStatus']);
+        Route::post('/incidents/{incident}/withdraw', [IncidentApiController::class, 'withdraw']);
+        Route::post('/incidents/{incident}/finish', [IncidentApiController::class, 'finish']);
+        Route::post('/incidents/{incident}/support', [IncidentApiController::class, 'requestSupport']);
+        Route::delete('/incidents/{incident}/support', [IncidentApiController::class, 'cancelSupport']);
+        Route::post('/incidents/{incident}/assignments/{assignment}/contacted', [IncidentApiController::class, 'contacted']);
         Route::post('/incidents/{incident}/telemetry/socket-receipt', [IncidentTelemetryController::class, 'storeSocketReceipt']);
-        Route::post('/incidents/assign-nearest', [IncidentApiController::class, 'assignNearest']);
+        Route::post('/offers/{offer}/accept', [OfferController::class, 'accept']);
+        Route::post('/offers/{offer}/decline', [OfferController::class, 'decline']);
         
         // AI Smart Routing endpoints
         Route::get('/incidents/{incident}/smart-responder-recommendations', [IncidentApiController::class, 'smartResponderRecommendations']);
-        Route::post('/incidents/{incident}/smart-auto-assign', [IncidentApiController::class, 'smartAutoAssign']);
+        Route::get('/incidents/{incident}/responders', [IncidentApiController::class, 'responders'])->middleware('role:admin');
         
         Route::apiResource('road-blockades', RoadBlockadeController::class)->except(['index']);
         Route::post('/road-blockades/route', [RoadBlockadeController::class, 'getRouteBlockades']);
         Route::patch('/road-blockades/{id}/remove', [RoadBlockadeController::class, 'removeBlockade']);
     });
     
+    // A patient calls for help. Needs no recipient, so it works when nobody is available.
+    Route::middleware(['role:patient'])->group(function () {
+        Route::post('/sos', [SosController::class, 'store']);
+        // "I'm safe" or "false alarm". Tells staff, but does not cancel the incident.
+        Route::post('/incidents/{incident}/safe-report', [SosController::class, 'reportSafe']);
+        Route::delete('/incidents/{incident}/safe-report', [SosController::class, 'stillNeedsHelp']);
+    });
+
     // Patient routes
     Route::middleware(['role:admin,patient'])->group(function () {
         Route::get('/lab-results', [LabResultController::class, 'index']);
@@ -535,7 +550,8 @@ Route::get('/health', function () {
 });
 
 // Logistics Unified Tracking Event
-Route::patch('/logistics/requests/{id}/status', [LogisticsStatusController::class, 'updateStatus']);
+Route::middleware(['auth:sanctum', 'role:admin,logistics'])
+    ->patch('/logistics/requests/{id}/status', [LogisticsStatusController::class, 'updateStatus']);
 
 // Test routes (public)
 Route::get('/test/hospitals', function () {
@@ -550,17 +566,19 @@ Route::get('/test/resources', function () {
 // Alisto Sensor Data & Health Simulator Routes
 // ======
 
-// Public sensor endpoints (RPi pushes data here; dashboard reads it)
-Route::middleware([])->prefix('sensor')->group(function () {
+// The RPi adds readings with its key
+Route::middleware(['edge'])->post('/sensor/vitals', [SensorDataController::class, 'store']);
+
+// Care staff read them
+Route::middleware(['auth:sanctum', 'role:admin,responder'])->prefix('sensor')->group(function () {
     Route::get('/vitals/latest',  [SensorDataController::class, 'latest']);
     Route::get('/vitals/history', [SensorDataController::class, 'history']);
     Route::get('/vitals/summary', [SensorDataController::class, 'summary']);
     Route::get('/status',         [SensorDataController::class, 'deviceStatus']);
-    Route::post('/vitals',        [SensorDataController::class, 'store']);
 });
 
 // Simulator endpoints (protected — admin/responder only)
-Route::middleware(['auth:sanctum'])->prefix('simulator')->group(function () {
+Route::middleware(['auth:sanctum', 'role:admin,responder'])->prefix('simulator')->group(function () {
     Route::get('/scenarios',  [HealthSimulatorController::class, 'scenarios']);
     Route::post('/start',     [HealthSimulatorController::class, 'start']);
     Route::post('/stream',    [HealthSimulatorController::class, 'stream']);
@@ -704,26 +722,3 @@ Route::middleware([])->get('/reports/doh-triage', function () {
         ],
     ]);
 });
-
-// ======
-// Incident Logs Polling Endpoint (lightweight)
-// ======
-Route::middleware([])->get('/incidents/poll', function (\Illuminate\Http\Request $request) {
-    $since = $request->query('since');
-    $query = \App\Models\Incident::query()
-        ->with(['assignments.responder:id,name,role', 'latestStatusUpdate.user:id,name,role'])
-        ->where('status', '!=', 'cancelled')
-        ->orderByDesc('updated_at')
-        ->limit(50);
-
-    if ($since) {
-        $query->where('updated_at', '>', $since);
-    }
-
-    return response()->json([
-        'data'       => $query->get(),
-        'polled_at'  => now()->toIso8601String(),
-    ]);
-});
-
-

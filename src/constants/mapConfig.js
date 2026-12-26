@@ -28,4 +28,16 @@ export const KALINGA_CONFIG = {
     import.meta.env.VITE_OSRM_SERVER || "https://router.project-osrm.org",
 };
 
+/**
+ * The background of every map. To change provider, change it here.
+ * OpenStreetMap's rules: use exactly this address, keep the credit visible, and never download areas
+ * ahead of time. It is run by volunteers and may block an app, so it is meant for testing.
+ */
+export const MAP_TILES = {
+  url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+  attribution:
+    '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  maxZoom: 19,
+};
+
 export default KALINGA_CONFIG;

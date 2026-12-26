@@ -12,7 +12,6 @@ const STATUS_ICONS = {
   en_route: "⚠️",
   on_scene: "🚨",
   transporting: "🚑",
-  hospital_transfer: "🏥",
   resolved: "✅",
   cancelled: "❌",
 };

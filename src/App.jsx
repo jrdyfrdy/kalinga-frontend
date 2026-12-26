@@ -6,8 +6,9 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import { AuthProvider } from "./context/AuthContext";
 import { RealtimeProvider } from "./context/RealtimeContext";
 import { IncidentProvider } from "./context/IncidentContext";
-import { TriageProvider } from "./context/TriageProvider";
+import { DispatchProvider } from "./context/DispatchContext";
 import { ResponderDevMenuProvider } from "./context/ResponderDevMenuContext";
+import { OfferScreen } from "./components/responder/OfferScreen";
 import { Toaster } from "./components/ui/toaster";
 
 // Route Modules
@@ -36,7 +37,8 @@ function App() {
         <AuthProvider>
           <RealtimeProvider>
             <IncidentProvider>
-              <TriageProvider>
+              <DispatchProvider>
+                <OfferScreen />
                 <ResponderDevMenuProvider>
                   <Suspense fallback={<PageLoader />}>
                     <Routes>
@@ -77,7 +79,7 @@ function App() {
                     </Routes>
                   </Suspense>
                 </ResponderDevMenuProvider>
-              </TriageProvider>
+              </DispatchProvider>
             </IncidentProvider>
           </RealtimeProvider>
         </AuthProvider>

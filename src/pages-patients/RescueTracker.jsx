@@ -14,13 +14,16 @@ import { useNavigate } from "react-router-dom";
 import { NavbarB } from "../components/Navbar_2";
 import PatientSidebar from "../components/patients/Sidebar";
 import EmergencyFab from "../components/patients/EmergencyFab";
+import SafeReport from "../components/patients/SafeReport";
+import SosNotice from "../components/patients/SosNotice";
 import RescueDetailPanel, {
   formatETA,
   formatDistance,
 } from "../components/patients/rescue/RescueDetailPanel";
 import { useAuth } from "../context/AuthContext";
 import { getEchoInstance, reconnectEcho } from "../services/echo";
-import { KALINGA_CONFIG } from "../constants/mapConfig";
+import { KALINGA_CONFIG, MAP_TILES } from "../constants/mapConfig";
+import { routeWait } from "../lib/routeDistance";
 import api from "../services/api";
 
 const DEFAULT_POSITION = [
@@ -157,14 +160,24 @@ export const RescueTracker = () => {
   const navigate = useNavigate();
 
   const [rescueData, setRescueData] = useState(null);
+  const [waitingSos, setWaitingSos] = useState(null);
   const [responderLocation, setResponderLocation] = useState(null);
-  const [routePoints, setRoutePoints] = useState(null);
+  const [route, setRoute] = useState(null); // points, eta in minutes, distance in km
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [lastUpdate, setLastUpdate] = useState(null);
 
   const channelRef = useRef(null);
   const pollIntervalRef = useRef(null);
+  // With several responders on it, the map follows one: whoever is furthest.
+  const shownResponderIdRef = useRef(null);
+
+  // The last route asked for. An answer counts only while its request is still this one.
+  const lastRouteRef = useRef(null);
+  const forgetRoute = () => {
+    lastRouteRef.current = null;
+    setRoute(null);
+  };
 
   // Fetch active rescue status
   const fetchRescueStatus = useCallback(async (silent = false) => {
@@ -175,14 +188,23 @@ export const RescueTracker = () => {
       const response = await api.get("/rescue/active");
       const data = response.data;
 
+      setWaitingSos(data.waiting_sos ?? null);
+
       if (!data.has_active_rescue) {
         setRescueData(null);
         setResponderLocation(null);
-        setRoutePoints(null);
+        forgetRoute();
         return;
       }
 
       setRescueData(data.data);
+
+      const responderId = data.data.responder?.id ?? null;
+      if (responderId !== shownResponderIdRef.current) {
+        shownResponderIdRef.current = responderId;
+        setResponderLocation(null);
+        forgetRoute();
+      }
 
       if (data.data.responder_location) {
         const loc = data.data.responder_location;
@@ -206,68 +228,7 @@ export const RescueTracker = () => {
     }
   }, []);
 
-  // Fetch route between responder and destination (patient or hospital)
-  const fetchRoute = useCallback(async () => {
-    if (!responderLocation || !rescueData?.incident) return;
-
-    try {
-      const { lat: respLat, lng: respLng } = responderLocation;
-      let destLat, destLng;
-
-      // Determine destination based on status
-      // If transporting, destination is Hospital. Otherwise, it's the Patient.
-      if (
-        ["transporting", "hospital_transfer", "resolved"].includes(
-          rescueData.incident.status,
-        ) &&
-        rescueData.hospital?.coordinates
-      ) {
-        destLat = rescueData.hospital.coordinates.latitude;
-        destLng = rescueData.hospital.coordinates.longitude;
-      } else if (rescueData.incident.coordinates) {
-        destLat = rescueData.incident.coordinates.latitude;
-        destLng = rescueData.incident.coordinates.longitude;
-      } else {
-        return;
-      }
-
-      const params = new URLSearchParams({
-        overview: "full",
-        geometries: "geojson",
-      });
-
-      const response = await fetch(
-        `${KALINGA_CONFIG.OSRM_SERVER}/route/v1/driving/${respLng},${respLat};${destLng},${destLat}?${params}`,
-      );
-
-      if (!response.ok) return;
-
-      const data = await response.json();
-      if (data.code === "Ok" && data.routes?.[0]) {
-        const bestRoute = data.routes[0];
-        const coords = bestRoute.geometry.coordinates.map((c) => [c[1], c[0]]);
-        setRoutePoints(coords);
-
-        // Keep detail panel metrics synced from the latest computed route.
-        setResponderLocation((prev) =>
-          prev
-            ? {
-                ...prev,
-                eta: (bestRoute.duration || 0) / 60,
-                distance: (bestRoute.distance || 0) / 1000,
-              }
-            : prev,
-        );
-      }
-    } catch (err) {
-      console.error("Failed to fetch route:", err);
-    }
-  }, [
-    responderLocation,
-    rescueData?.incident?.coordinates,
-    rescueData?.incident?.status,
-    rescueData?.hospital?.coordinates,
-  ]);
+  const reload = () => fetchRescueStatus(true);
 
   // Subscribe to WebSocket for real-time location updates
   useEffect(() => {
@@ -283,7 +244,10 @@ export const RescueTracker = () => {
     try {
       const channel = echo.private(channelName);
       channel.listen(".ResponderLocationUpdated", (payload) => {
-        if (payload?.responder?.location) {
+        if (
+          payload?.responder?.location &&
+          payload.responder.id === shownResponderIdRef.current
+        ) {
           const loc = payload.responder.location;
           setResponderLocation({
             lat: loc.latitude,
@@ -348,15 +312,55 @@ export const RescueTracker = () => {
     };
   }, [fetchRescueStatus]);
 
-  // Fetch route when locations change
+  const responderAt = responderLocation
+    ? `${responderLocation.lng},${responderLocation.lat}`
+    : null;
+  // The hospital while transporting, otherwise the patient.
+  const goal =
+    (["transporting", "resolved"].includes(rescueData?.incident?.status) &&
+      rescueData.hospital?.coordinates) ||
+    rescueData?.incident?.coordinates;
+  const goalAt = goal ? `${goal.longitude},${goal.latitude}` : null;
+
+  // A new route only when somebody moved, and while they move at most every 10 seconds.
   useEffect(() => {
-    fetchRoute();
-  }, [fetchRoute]);
+    if (!responderAt || !goalAt) return undefined;
+
+    const [lng, lat] = responderAt.split(",").map(Number);
+    const start = [lat, lng];
+    const last = lastRouteRef.current;
+
+    const timer = setTimeout(
+      async () => {
+        const request = { goalAt, start, at: Date.now() };
+        lastRouteRef.current = request;
+        try {
+          const response = await fetch(
+            `${KALINGA_CONFIG.OSRM_SERVER}/route/v1/driving/${responderAt};${goalAt}?overview=full&geometries=geojson`,
+          );
+          if (!response.ok) return;
+
+          const data = await response.json();
+          const best = data.code === "Ok" ? data.routes?.[0] : null;
+          if (best && lastRouteRef.current === request) {
+            setRoute({
+              points: best.geometry.coordinates.map(([lng, lat]) => [lat, lng]),
+              eta: (best.duration || 0) / 60,
+              distance: (best.distance || 0) / 1000,
+            });
+          }
+        } catch (err) {
+          console.error("Failed to fetch route:", err);
+        }
+      },
+      routeWait(last?.goalAt === goalAt ? last : null, start),
+    );
+
+    return () => clearTimeout(timer);
+  }, [responderAt, goalAt]);
 
   // Derived values
-  const isTransporting = ["transporting", "hospital_transfer"].includes(
-    rescueData?.incident?.status,
-  );
+  const isTransporting = rescueData?.incident?.status === "transporting";
 
   // Feature 3: When "En Route to Hospital", the patient is WITH the responder.
   // So the patient's map reference point becomes the responder's live location.
@@ -400,12 +404,24 @@ export const RescueTracker = () => {
                 <Navigation2 className="h-10 w-10 text-gray-400" />
               </div>
               <h2 className="text-xl font-bold text-gray-900 mb-2">
-                No Active Rescue
+                {waitingSos ? "Waiting for a responder" : "No Active Rescue"}
               </h2>
-              <p className="text-gray-600 mb-6">
-                You don&apos;t have any active emergency responses at the
-                moment. If you need help, please use the Emergency SOS button.
-              </p>
+              {waitingSos ? (
+                <div className="mb-6 space-y-3">
+                  {!waitingSos.safe_report && <SosNotice status="waiting" />}
+                  <SafeReport
+                    incidentId={waitingSos.incident_id}
+                    stage="reported"
+                    report={waitingSos.safe_report}
+                    onChanged={reload}
+                  />
+                </div>
+              ) : (
+                <p className="text-gray-600 mb-6">
+                  You don&apos;t have any active emergency responses at the
+                  moment. If you need help, please use the Emergency SOS button.
+                </p>
+              )}
               <button
                 type="button"
                 onClick={() => navigate("/patient/messages")}
@@ -422,15 +438,27 @@ export const RescueTracker = () => {
   }
 
   // --- Active rescue view ---
+  const safeReport = rescueData?.incident?.safe_report ?? null;
+  const safeReportControl = (
+    <SafeReport
+      incidentId={rescueData?.incident?.id}
+      stage={rescueData?.incident?.status}
+      report={safeReport}
+      onChanged={reload}
+    />
+  );
+
   // Detail panel props shared between mobile bottom sheet & desktop sidebar
   const detailProps = {
-    eta: formatETA(responderLocation?.eta),
-    distance: formatDistance(responderLocation?.distance),
+    eta: formatETA(route?.eta ?? responderLocation?.eta),
+    distance: formatDistance(route?.distance ?? responderLocation?.distance),
     responder: rescueData?.responder,
+    others: rescueData?.others,
     vehicle: rescueData?.vehicle,
     status: rescueData?.incident?.status,
     hospitalName: rescueData?.hospital?.name,
     lastUpdatedAt: lastUpdate,
+    footer: !safeReport && safeReportControl,
   };
 
   return (
@@ -477,13 +505,11 @@ export const RescueTracker = () => {
                     DEFAULT_POSITION
                   }
                   zoom={16}
-                  className="h-full w-full absolute inset-0"
+                  // On phones the bottom panel would cover the map credit, which must stay visible.
+                  className="max-md:[&_.leaflet-bottom]:bottom-[90px]! h-full w-full absolute inset-0"
                   zoomControl={false}
                 >
-                  <TileLayer
-                    url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
-                    attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-                  />
+                  <TileLayer {...MAP_TILES} />
 
                   <MapController
                     responderPosition={responderPosition}
@@ -492,9 +518,9 @@ export const RescueTracker = () => {
                   />
 
                   {/* Route line */}
-                  {routePoints && routePoints.length > 1 && (
+                  {route?.points.length > 1 && (
                     <Polyline
-                      positions={routePoints}
+                      positions={route.points}
                       color="#2563eb"
                       weight={5}
                       opacity={0.8}
@@ -540,6 +566,13 @@ export const RescueTracker = () => {
                     </Marker>
                   )}
                 </MapContainer>
+
+                {/* Kept in sight, so that they can take it back at once. */}
+                {safeReport && (
+                  <div className="absolute left-3 right-3 top-3 z-[1000] mx-auto max-w-[520px] shadow-lg">
+                    {safeReportControl}
+                  </div>
+                )}
               </div>
             </>
           )}

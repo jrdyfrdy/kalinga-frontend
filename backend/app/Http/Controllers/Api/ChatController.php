@@ -7,23 +7,21 @@ use App\Events\MessageSent;
 use App\Http\Controllers\Controller;
 use App\Models\Conversation;
 use App\Models\Incident;
-use App\Models\IncidentStatusUpdate;
 use App\Models\Message;
 use App\Models\User;
 use App\Services\IncidentIntelService;
 use App\Services\MessageNLPService;
+use App\Services\SosService;
 use Illuminate\Http\Request;
-use Illuminate\Support\Arr;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class ChatController extends Controller
 {
     public function __construct(
         private IncidentIntelService $incidentIntelService,
-        private MessageNLPService $nlpService
+        private MessageNLPService $nlpService,
+        private SosService $sosService
     ) {
     }
 
@@ -49,7 +47,8 @@ class ChatController extends Controller
         $activeIncidentsByConversation = Incident::query()
             ->whereIn('conversation_id', $conversationIds)
             ->whereNotIn('status', [Incident::STATUS_RESOLVED, Incident::STATUS_CANCELLED])
-            ->orderByDesc('created_at')
+            ->orderBy('created_at') // keyBy keeps the last one, so the newest wins
+            ->orderBy('id')
             ->get()
             ->keyBy('conversation_id');
 
@@ -180,9 +179,14 @@ class ChatController extends Controller
                 return response()->json(['data' => []]);
             }
 
+            abort_unless($incident->isVisibleTo($user), 403);
+
             // Strictly filter by incident_id only - no fallback to user pair
             $query->where('incident_id', $incidentId);
         } elseif ($conversationId) {
+            $conversation = Conversation::find((int) $conversationId);
+            abort_if($conversation && !$this->canReadConversation($conversation, $user), 403);
+
             // If conversation_id is provided without incident_id, filter by conversation
             // but exclude messages from archived/resolved incidents
             $query->where('conversation_id', (int) $conversationId)
@@ -273,13 +277,26 @@ class ChatController extends Controller
             $conversationId = $conversationModel->id;
         }
 
-        if ($incidentId && !$conversationId) {
+        // Recorded before anything else, so that no later failure can lose it.
+        $sosReceipt = null;
+        if (!empty($emergencyPayload) && $user->role === 'patient') {
+            $sosReceipt = $this->sosService->record(
+                $user,
+                $emergencyPayload + ['description' => $validated['message'] ?? null],
+                $groupId ? null : User::find($receiverId),
+                $conversationModel,
+            );
+            $incident = $sosReceipt->incident;
+            $incidentId = $incident->id;
+        }
+
+        if (!$sosReceipt && $incidentId && !$conversationId) {
             throw ValidationException::withMessages([
                 'conversation_id' => 'Incident-scoped messages require a direct conversation.',
             ]);
         }
 
-        if ($incidentId) {
+        if (!$sosReceipt && $incidentId) {
             $incident = Incident::query()->find($incidentId);
 
             if (!$incident) {
@@ -287,6 +304,8 @@ class ChatController extends Controller
                     'incident_id' => 'Incident not found.',
                 ]);
             }
+
+            abort_unless($incident->isVisibleTo($user), 403);
 
             if ($conversationId && $incident->conversation_id && (int) $incident->conversation_id !== (int) $conversationId) {
                 throw ValidationException::withMessages([
@@ -303,7 +322,7 @@ class ChatController extends Controller
         }
 
         $message = Message::create([
-            'message' => $validated['message'],
+            'message' => $validated['message'] ?? null,
             'sender_id' => $user->id,
             'receiver_id' => $groupId ? null : $receiverId,
             'group_id' => $groupId,
@@ -344,7 +363,7 @@ class ChatController extends Controller
 
         // Run NLP analysis on the message for urgency detection
         $nlpAnalysis = null;
-        if ($incident && optional($message->sender)->role === 'patient') {
+        if ($incident && !$incident->wasRecentlyCreated && optional($message->sender)->role === 'patient') {
             // Perform NLP analysis
             $nlpAnalysis = $this->nlpService->quickUrgencyCheck($message->message ?? '');
             
@@ -441,15 +460,6 @@ class ChatController extends Controller
             report($e);
         }
 
-        $autoReplyPayload = $this->handleEmergencyEscalation(
-            sender: $user,
-            patientMessage: $message,
-            conversationPayload: $conversationPayload,
-            receiverPayload: $receiverPayload,
-            emergencyPayload: $emergencyPayload,
-            activeIncident: $incident,
-        );
-
         $responseData = array_merge($messagePayload, [
             'isOwn' => true,
             'conversationId' => $conversationId,
@@ -459,8 +469,8 @@ class ChatController extends Controller
             'sender' => $senderPayload,
         ]);
 
-        if ($autoReplyPayload) {
-            $responseData['autoReply'] = $autoReplyPayload;
+        if ($sosReceipt) {
+            $responseData['sos'] = $sosReceipt->toArray();
         }
 
         return response()->json([
@@ -468,239 +478,10 @@ class ChatController extends Controller
         ], 201);
     }
 
-    private function handleEmergencyEscalation(
-        \App\Models\User $sender,
-        Message $patientMessage,
-        array $conversationPayload,
-        ?array $receiverPayload,
-        ?array $emergencyPayload,
-        ?Incident $activeIncident = null
-    ): ?array {
-        if (empty($emergencyPayload) || $sender->role !== 'patient') {
-            return null;
-        }
-
-        if (!$receiverPayload || !isset($receiverPayload['id'])) {
-            return null;
-        }
-
-        $latitudeRaw = Arr::get($emergencyPayload, 'latitude');
-        $longitudeRaw = Arr::get($emergencyPayload, 'longitude');
-
-        $latitude = is_numeric($latitudeRaw) ? (float) $latitudeRaw : null;
-        $longitude = is_numeric($longitudeRaw) ? (float) $longitudeRaw : null;
-
-        $locationLabel = Arr::get($emergencyPayload, 'location_label');
-        $locationLabel = $locationLabel !== null ? trim((string) $locationLabel) : null;
-
-        if (!$locationLabel) {
-            if ($latitude !== null && $longitude !== null) {
-                $locationLabel = sprintf('Coordinates: %.5f, %.5f', $latitude, $longitude);
-            } else {
-                $locationLabel = 'Location not provided';
-            }
-        }
-
-        $rawDescription = Arr::get($emergencyPayload, 'description')
-            ?? $patientMessage->message
-            ?? 'Emergency SOS triggered.';
-
-        $incidentType = Arr::get($emergencyPayload, 'incident_type', 'Emergency SOS');
-
-        $latlngValue = ($latitude !== null && $longitude !== null)
-            ? sprintf('%.6f,%.6f', $latitude, $longitude)
-            : null;
-
-        $latlngWasFallback = false;
-        if ($latlngValue === null) {
-            $latlngValue = $this->getFallbackLatLng();
-            $latlngWasFallback = true;
-            $locationLabel = $this->resolveFallbackLocationLabel($locationLabel);
-        }
-
-        $notesFromPayload = Arr::get($emergencyPayload, 'notes');
-        if ($latlngWasFallback) {
-            $notesFromPayload = trim(
-                ($notesFromPayload ? $notesFromPayload . ' ' : '') .
-                'Approximate location used (fallback coordinates).'
-            );
-        }
-
-        $formattedDescription = $this->formatIncidentDescription([
-            'incident_type' => $incidentType,
-            'location_label' => $locationLabel,
-            'latlng' => $latlngValue,
-            'raw_description' => $rawDescription,
-            'triggered_at' => Arr::get($emergencyPayload, 'triggered_at'),
-            'reported_at' => $patientMessage->created_at,
-            'accuracy' => Arr::get($emergencyPayload, 'accuracy'),
-            'map_url' => Arr::get($emergencyPayload, 'map_url'),
-            'notes' => $notesFromPayload,
-            'location_error' => Arr::get($emergencyPayload, 'location_error'),
-        ]);
-
-        $respondersRequired = (int) ($emergencyPayload['responders_required'] ?? 1);
-        if ($respondersRequired < 1) {
-            $respondersRequired = 1;
-        }
-
-        $incidentData = [
-            'type' => $incidentType,
-            'location' => $locationLabel,
-            'latlng' => $latlngValue,
-            'description' => $formattedDescription ?? $rawDescription,
-            'user_id' => $sender->id,
-            'status' => Incident::STATUS_REPORTED,
-            'responders_required' => $respondersRequired,
-            'assigned_responder_id' => null,
-            'assigned_at' => null,
-        ];
-
-        $conversationId = $conversationPayload['conversationId'] ?? null;
-        if ($conversationId) {
-            $incidentData['conversation_id'] = $conversationId;
-
-            Conversation::whereKey($conversationId)->update([
-                'is_archived' => 'false',
-                'archived_at' => null,
-            ]);
-        }
-
-        $incident = $activeIncident ?? Incident::create($incidentData);
-
-        $responderUser = null;
-        $responderAvailable = false;
-
-        if (!empty($receiverPayload['id']) && ($receiverPayload['role'] ?? null) === 'responder') {
-            $responderUser = User::with('responder')->find($receiverPayload['id']);
-            $responderAvailable = (bool) ($responderUser?->isResponderAvailable());
-        }
-
-        if (!$activeIncident) {
-            $patientMessage->incident_id = $incident->id;
-            $patientMessage->save();
-
-            if ($responderAvailable && $responderUser) {
-                $incident->assignToResponder($responderUser->id);
-                $incident->refresh();
-            }
-        }
-
-        $incidentNote = $responderAvailable
-            ? 'Emergency SOS created via responder chat.'
-            : 'Emergency SOS created but responder was unavailable for assignment.';
-
-        IncidentStatusUpdate::create([
-            'incident_id' => $incident->id,
-            'user_id' => $sender->id,
-            'status' => $incident->status,
-            'notes' => $incidentNote,
-        ]);
-
-        try {
-            broadcast(new IncidentUpdated($incident))->toOthers();
-        } catch (\Throwable $e) {
-            report($e);
-        }
-
-        $conversationId = $conversationPayload['conversationId'] ?? null;
-
-        if (!$conversationId) {
-            return null;
-        }
-
-        if (!$responderAvailable) {
-            return null;
-        }
-
-        $autoReplyText = Arr::get($emergencyPayload, 'auto_reply_text')
-            ?? 'Responder has received your emergency alert and is preparing to assist you. Stay safe and provide any updates if your situation changes.';
-
-        $autoMessage = Message::create([
-            'message' => $autoReplyText,
-            'sender_id' => $receiverPayload['id'],
-            'receiver_id' => $sender->id,
-            'group_id' => null,
-            'conversation_id' => $conversationId,
-            'incident_id' => $incident->id,
-        ]);
-
-        Conversation::whereKey($conversationId)->update([
-            'last_message_id' => $autoMessage->id,
-        ]);
-
-        $autoMessage->load(['sender:id,name,role,profile_image', 'receiver:id,name,role,profile_image']);
-
-        $autoSenderPayload = $autoMessage->sender ? [
-            'id' => $autoMessage->sender->id,
-            'name' => $autoMessage->sender->name,
-            'role' => $autoMessage->sender->role,
-            'avatar' => $autoMessage->sender->profile_image,
-            'profile_image' => $autoMessage->sender->profile_image,
-        ] : null;
-
-        $autoReceiverPayload = $autoMessage->receiver ? [
-            'id' => $autoMessage->receiver->id,
-            'name' => $autoMessage->receiver->name,
-            'role' => $autoMessage->receiver->role,
-            'avatar' => $autoMessage->receiver->profile_image,
-            'profile_image' => $autoMessage->receiver->profile_image,
-        ] : null;
-
-        $autoTimestamp = optional($autoMessage->created_at)->toIso8601String();
-
-        $autoMessagePayload = [
-            'id' => $autoMessage->id,
-            'text' => $autoMessage->message,
-            'senderId' => $autoMessage->sender_id,
-            'receiverId' => $autoMessage->receiver_id,
-            'sender' => $autoMessage->sender?->name,
-            'timestamp' => $autoTimestamp,
-            'isRead' => false,
-            'isSystemMessage' => false,
-        ];
-
-        $participants = $conversationPayload['participants']
-            ?? collect([$autoSenderPayload, $autoReceiverPayload])
-                ->filter()
-                ->values()
-                ->all();
-
-        $participant = $conversationPayload['participant']
-            ?? ($autoReceiverPayload ?? $autoSenderPayload);
-
-        $autoConversationPayload = [
-            'id' => $conversationPayload['id'],
-            'conversationId' => $conversationId,
-            'participant' => $participant,
-            'participants' => $participants,
-            'sender' => $autoSenderPayload,
-            'receiver' => $autoReceiverPayload,
-            'category' => $conversationPayload['category'] ?? 'Emergency',
-            'unreadCount' => 0,
-            'isArchived' => false,
-            'lastMessage' => $autoMessage->message,
-            'lastMessageTime' => $autoTimestamp,
-            'messages' => [$autoMessagePayload],
-        ];
-
-        try {
-            broadcast(new MessageSent(
-                message: $autoMessagePayload,
-                conversation: $autoConversationPayload,
-                senderId: $autoMessage->sender_id,
-                receiverId: $autoMessage->receiver_id,
-                groupId: null,
-                suppressCurrentUser: false,
-            ));
-        } catch (\Throwable $e) {
-            report($e);
-        }
-
-        return [
-            'message' => $autoMessagePayload,
-            'conversation' => $autoConversationPayload,
-        ];
+    private function canReadConversation(Conversation $conversation, User $user): bool
+    {
+        return in_array($user->id, [(int) $conversation->user_id1, (int) $conversation->user_id2], true)
+            || Incident::where('conversation_id', $conversation->id)->visibleTo($user)->exists();
     }
 
     public function deleteMessage(Request $request, int $messageId)
@@ -739,183 +520,6 @@ class ChatController extends Controller
             'user_id2' => $ids[1],
             'is_archived' => 'false',
         ]);
-    }
-
-    private function formatIncidentDescription(array $metadata): ?string
-    {
-        $incidentType = trim((string) ($metadata['incident_type'] ?? ''));
-        if ($incidentType === '') {
-            $incidentType = 'Emergency Alert';
-        }
-
-        $headline = '🚨 ' . $incidentType;
-        if (!Str::contains(Str::lower($incidentType), 'report')) {
-            $headline .= ' reported';
-        }
-
-        $locationLabel = trim((string) ($metadata['location_label'] ?? ''));
-        if ($locationLabel === '') {
-            $locationLine = 'Address: Unknown location';
-        } else {
-            $addressPrefix = Str::contains(Str::lower($locationLabel), ['street', 'road', 'ave', 'barangay', 'city', 'province'])
-                ? 'Address: '
-                : 'Location: ';
-            $locationLine = $addressPrefix . $locationLabel;
-        }
-
-        $latlng = trim((string) ($metadata['latlng'] ?? ''));
-        $coordinateLine = $latlng !== '' ? 'Coordinates: ' . $latlng : null;
-
-        $timestampLine = null;
-        $timestampCandidate = $metadata['triggered_at'] ?? null;
-
-        if ($timestampCandidate instanceof Carbon) {
-            $timestamp = $timestampCandidate->copy();
-        } elseif (is_string($timestampCandidate) && $timestampCandidate !== '') {
-            try {
-                $timestamp = Carbon::parse($timestampCandidate);
-            } catch (\Throwable $exception) {
-                $timestamp = null;
-            }
-        } else {
-            $timestamp = null;
-        }
-
-        if (!$timestamp) {
-            $reportedAt = $metadata['reported_at'] ?? null;
-            if ($reportedAt instanceof Carbon) {
-                $timestamp = $reportedAt->copy();
-            } elseif ($reportedAt) {
-                try {
-                    $timestamp = Carbon::parse((string) $reportedAt);
-                } catch (\Throwable $exception) {
-                    $timestamp = null;
-                }
-            }
-        }
-
-        if ($timestamp) {
-            $timezone = config('app.timezone') ?: 'UTC';
-            $timestampLine = 'Reported: ' . $timestamp->setTimezone($timezone)->format('M j, Y g:i A T');
-        }
-
-        $accuracyValue = $metadata['accuracy'] ?? null;
-        $accuracyLine = is_numeric($accuracyValue)
-            ? 'Accuracy: ±' . (int) round($accuracyValue) . 'm'
-            : null;
-
-        $mapUrl = trim((string) ($metadata['map_url'] ?? ''));
-        $mapLine = $mapUrl !== '' ? 'Map: ' . $mapUrl : null;
-
-        $rawDescription = trim((string) ($metadata['raw_description'] ?? ''));
-        $notes = trim((string) ($metadata['notes'] ?? ''));
-        $locationError = trim((string) ($metadata['location_error'] ?? ''));
-
-        $detailSegments = $this->extractIncidentDetails($rawDescription);
-
-        if ($notes !== '') {
-            $detailSegments[] = 'Notes: ' . $notes;
-        }
-
-        if ($locationError !== '') {
-            $detailSegments[] = 'Location error: ' . $locationError;
-        }
-
-        $detailSegments = array_values(array_unique(array_filter($detailSegments)));
-
-        $lines = array_values(array_filter([
-            $headline,
-            $locationLine,
-            $coordinateLine,
-            $timestampLine,
-            $accuracyLine,
-            $mapLine,
-        ]));
-
-        if (count($detailSegments) === 1) {
-            $lines[] = 'Details: ' . $detailSegments[0];
-        } elseif (count($detailSegments) > 1) {
-            $lines[] = 'Details:';
-            foreach ($detailSegments as $detail) {
-                $lines[] = '- ' . $detail;
-            }
-        }
-
-        if (empty($lines)) {
-            return null;
-        }
-
-        return implode("\n", $lines);
-    }
-
-    private function extractIncidentDetails(?string $rawDescription): array
-    {
-        if (!$rawDescription) {
-            return [];
-        }
-
-        $lines = preg_split('/\r\n|\r|\n/', $rawDescription) ?: [];
-        $details = [];
-
-        foreach ($lines as $line) {
-            $trimmed = trim($line);
-            if ($trimmed === '') {
-                continue;
-            }
-
-            $lower = Str::lower($trimmed);
-
-            if (Str::startsWith($trimmed, '🚨')) {
-                continue;
-            }
-
-            if (Str::startsWith($lower, [
-                'time:',
-                'coordinates:',
-                'accuracy:',
-                'map:',
-                'notes:',
-                'location:',
-                'address:',
-                'reported:',
-                'details:',
-            ])) {
-                continue;
-            }
-
-            $details[] = $trimmed;
-        }
-
-        if (empty($details) && count($lines) === 1) {
-            return [trim($lines[0])];
-        }
-
-        return $details;
-    }
-
-    private function getFallbackLatLng(): string
-    {
-        $fallback = trim((string) config('services.maps.default_latlng', '14.599512,120.984222'));
-        if ($fallback === '') {
-            return '0.000000,0.000000';
-        }
-
-        if (!Str::contains($fallback, ',')) {
-            return $fallback . ',0.000000';
-        }
-
-        return $fallback;
-    }
-
-    private function resolveFallbackLocationLabel(?string $label = null): string
-    {
-        $trimmed = trim((string) ($label ?? ''));
-        if ($trimmed !== '' && $trimmed !== 'Location not provided') {
-            return $trimmed;
-        }
-
-        $fallbackLabel = trim((string) config('services.maps.default_location_label', 'Fallback location'));
-        return $fallbackLabel === '' ? 'Fallback location' : $fallbackLabel;
     }
 
     private function mapCategory(?string $role): string

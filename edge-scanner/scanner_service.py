@@ -169,7 +169,9 @@ def ingest_vitals():
             },
             timeout=10,
         )
-        return jsonify({"success": True, "backend": resp.json()}), resp.status_code
+        if not resp.ok:
+            logger.warning("Laravel refused the reading (%d): check EDGE_API_KEY and the values", resp.status_code)
+        return jsonify({"success": resp.ok, "backend": resp.json()}), resp.status_code
     except requests.exceptions.ConnectionError:
         logger.warning("Laravel backend unreachable — data cached locally only")
         return jsonify({"success": True, "message": "Cached locally; backend unreachable"}), 202

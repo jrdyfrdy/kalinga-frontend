@@ -29,6 +29,7 @@ const fetcher = async (url) => {
  *   incident: Object | null,
  *   responder: Object | null,
  *   responderLocation: Object | null,
+ *   waitingSos: Object | null, // an SOS that is recorded but has nobody assigned yet
  *   isLoading: boolean,
  *   error: Error | null,
  *   mutate: Function
@@ -42,9 +43,11 @@ export function useActiveRescue({
     enabled ? "/rescue/active" : null,
     fetcher,
     {
-      refreshInterval,
+      // A patient who is waiting should hear quickly that someone has accepted.
+      refreshInterval: (latest) =>
+        latest?.waiting_sos ? Math.min(refreshInterval, 10000) : refreshInterval,
       revalidateOnFocus: true,
-      dedupingInterval: 10000,
+      dedupingInterval: 5000,
       errorRetryCount: 2,
       shouldRetryOnError: (err) => {
         // Don't retry on 401/403/404
@@ -60,6 +63,7 @@ export function useActiveRescue({
     incident: data?.data?.incident ?? null,
     responder: data?.data?.responder ?? null,
     responderLocation: data?.data?.responder_location ?? null,
+    waitingSos: data?.waiting_sos ?? null,
     isLoading,
     error,
     mutate,

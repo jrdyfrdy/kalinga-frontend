@@ -133,13 +133,6 @@ const sensorService = {
     setCached(cacheKey, res.data);
     return res.data;
   },
-
-  /** Incident polling (since timestamp) */
-  pollIncidents: async (since = null) => {
-    const params = since ? { since } : {};
-    const res = await api.get("/incidents/poll", { params });
-    return res.data;
-  },
 };
 
 export default sensorService;

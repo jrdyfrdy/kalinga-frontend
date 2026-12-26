@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Activity,
   AlertTriangle,
@@ -17,6 +17,13 @@ import {
 import { useAuth } from "../../context/AuthContext";
 import { useIncidents } from "../../context/IncidentContext";
 import {
+  canChangeStatus,
+  getActiveAssignment,
+  getMyStage,
+  getResponderTeam,
+  isIncidentOpen,
+} from "../../lib/incidentRules";
+import {
   INCIDENT_STATUS_OPTIONS,
   INCIDENT_STATUS_COLORS,
   INCIDENT_STATUS_LABELS,
@@ -25,8 +32,6 @@ import { ROUTES } from "../../config/routes";
 
 const emptyHistoryMessage =
   "No updates recorded yet. Log a status change so everyone stays aligned.";
-
-const SUPPORT_STATUS = "needs_support";
 
 export default function EmergencyNotifications() {
   const { user } = useAuth();
@@ -65,12 +70,9 @@ export default function EmergencyNotifications() {
       setNotesDraft((prev) => ({ ...prev, [incidentId]: "" }));
     } catch (err) {
       console.error("Failed to join incident", err);
-      if (err?.response?.status === 409) {
-        window.alert(
-          err.response?.data?.message ||
-            "Another responder already claimed this incident."
-        );
-      }
+      window.alert(
+        err?.response?.data?.message || "Unable to join this incident right now."
+      );
     } finally {
       setUpdating((prev) => ({ ...prev, [incidentId]: false }));
     }
@@ -83,14 +85,6 @@ export default function EmergencyNotifications() {
     if (!status) return;
 
     const noteValue = (notesDraft[incidentId] || "").trim();
-    const requestingSupport = status === SUPPORT_STATUS;
-
-    if (requestingSupport && !noteValue) {
-      window.alert(
-        "Please describe the support or resources you need before requesting assistance."
-      );
-      return;
-    }
 
     setUpdating((prev) => ({ ...prev, [incidentId]: true }));
     try {
@@ -98,20 +92,6 @@ export default function EmergencyNotifications() {
         status,
         notes: noteValue || undefined,
       };
-
-      if (requestingSupport) {
-        const assignedCount =
-          typeof incident.responders_assigned === "number"
-            ? incident.responders_assigned
-            : Array.isArray(incident.assignments)
-            ? incident.assignments.length
-            : 0;
-        const baseRequired =
-          incident.responders_required ?? Math.max(1, assignedCount);
-        payload.responders_required = Math.max(baseRequired, assignedCount + 1);
-        payload.support_mode = true;
-        payload.support_details = noteValue;
-      }
 
       const response = await updateIncidentStatus(incidentId, payload);
       const updatedIncident = response.data?.data ?? response.data;
@@ -122,6 +102,9 @@ export default function EmergencyNotifications() {
       setSelectedStatus((prev) => ({ ...prev, [incidentId]: "" }));
     } catch (err) {
       console.error("Failed to update incident status", err);
+      window.alert(
+        err?.response?.data?.message || "Unable to update status right now."
+      );
     } finally {
       setUpdating((prev) => ({ ...prev, [incidentId]: false }));
     }
@@ -139,26 +122,11 @@ export default function EmergencyNotifications() {
     });
   }, [filter, incidents]);
 
-  const responderNameList = (incident) => {
-    if (
-      !Array.isArray(incident.assignments) ||
-      incident.assignments.length === 0
-    ) {
-      return "Unassigned";
-    }
-
-    return incident.assignments
+  const responderNameList = (incident) =>
+    getResponderTeam(incident)
       .map((assignment) => assignment?.responder?.name)
       .filter(Boolean)
-      .join(", ");
-  };
-
-  const isUserAssigned = (incident) => {
-    if (!user) return false;
-    return incident.assignments?.some(
-      (assignment) => assignment?.responder?.id === user.id
-    );
-  };
+      .join(", ") || "Unassigned";
 
   const renderHistory = (incident) => {
     if (!Array.isArray(incident.history) || incident.history.length === 0) {
@@ -299,6 +267,9 @@ export default function EmergencyNotifications() {
         ) : (
           filteredIncidents.map((incident) => {
             const joining = updating[incident.id];
+            const isOpen = isIncidentOpen(incident);
+            const isOnIt = isOpen && getActiveAssignment(incident, user?.id);
+            const canJoin = isOpen && !isOnIt && user?.role === "responder";
             const statusClass =
               INCIDENT_STATUS_COLORS[incident.status] ??
               "bg-gray-100 text-gray-600 border border-gray-200";
@@ -352,50 +323,79 @@ export default function EmergencyNotifications() {
                         </span>
                       </div>
                       <p className="text-xs text-gray-600">{assignedLabel}</p>
+                      {incident.support ? (
+                        <p className="mt-2 text-sm font-semibold text-gray-900">
+                          Looking for {incident.support.needed} more
+                          {incident.support.note
+                            ? `: ${incident.support.note}`
+                            : ""}
+                        </p>
+                      ) : null}
                     </div>
 
-                    <textarea
-                      value={notesDraft[incident.id] ?? ""}
-                      onChange={(event) =>
-                        setNotesDraft((prev) => ({
-                          ...prev,
-                          [incident.id]: event.target.value,
-                        }))
-                      }
-                      placeholder="Add coordination notes (optional)"
-                      className="border border-gray-300 rounded-lg text-sm px-4 py-3 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary resize-none"
-                      rows={2}
-                    />
+                    {isOnIt ? (
+                      <Link
+                        to={ROUTES.RESPONDER.RESPONSE_MODE.replace(
+                          ":incidentId",
+                          incident.id
+                        )}
+                        className="w-full px-4 py-2.5 bg-primary text-white rounded-lg text-sm font-bold text-center hover:bg-primary/90 transition"
+                      >
+                        Open response mode
+                      </Link>
+                    ) : null}
 
-                    <div className="flex gap-2">
-                      <select
-                        value={selectedStatus[incident.id] ?? ""}
+                    {isOnIt || canJoin ? (
+                      <textarea
+                        value={notesDraft[incident.id] ?? ""}
                         onChange={(event) =>
-                          setSelectedStatus((prev) => ({
+                          setNotesDraft((prev) => ({
                             ...prev,
                             [incident.id]: event.target.value,
                           }))
                         }
-                        className="flex-1 border border-gray-300 rounded-lg text-sm px-3 py-2.5 font-medium focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
-                      >
-                        <option value="">Update status…</option>
-                        {INCIDENT_STATUS_OPTIONS.map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => handleStatusChange(incident)}
-                        disabled={!selectedStatus[incident.id] || joining}
-                        className="px-4 py-2.5 bg-primary text-white text-sm font-bold rounded-lg shadow-sm hover:bg-primary/90 transition disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        Save
-                      </button>
-                    </div>
+                        placeholder="Add coordination notes (optional)"
+                        className="border border-gray-300 rounded-lg text-sm px-4 py-3 focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary resize-none"
+                        rows={2}
+                      />
+                    ) : null}
 
-                    {!isUserAssigned(incident) ? (
+                    {isOnIt ? (
+                      <div className="flex gap-2">
+                        <select
+                          value={selectedStatus[incident.id] ?? ""}
+                          onChange={(event) =>
+                            setSelectedStatus((prev) => ({
+                              ...prev,
+                              [incident.id]: event.target.value,
+                            }))
+                          }
+                          className="flex-1 border border-gray-300 rounded-lg text-sm px-3 py-2.5 font-medium focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary"
+                        >
+                          <option value="">Update status…</option>
+                          {INCIDENT_STATUS_OPTIONS.filter((option) =>
+                            canChangeStatus(
+                              getMyStage(incident, user?.id),
+                              option.value
+                            )
+                          ).map((option) => (
+                            <option key={option.value} value={option.value}>
+                              {option.label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => handleStatusChange(incident)}
+                          disabled={!selectedStatus[incident.id] || joining}
+                          className="px-4 py-2.5 bg-primary text-white text-sm font-bold rounded-lg shadow-sm hover:bg-primary/90 transition disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    ) : null}
+
+                    {canJoin ? (
                       <button
                         type="button"
                         onClick={() => handleJoinIncident(incident.id)}

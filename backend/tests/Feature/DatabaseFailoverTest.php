@@ -76,6 +76,8 @@ class DatabaseFailoverTest extends TestCase
         
         // Simulate failover by setting cache
         Cache::put('db_failover_status', 'local', now()->addHours(1));
+        // A recent check stops it from reconnecting to the cloud straight away
+        Cache::put('db_failover_status_last_check', now(), now()->addHours(1));
         
         $failoverStatus = DatabaseConnectionManager::getConnectionStatus();
         $this->assertTrue($failoverStatus['is_failover']);

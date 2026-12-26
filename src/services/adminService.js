@@ -682,24 +682,6 @@ const adminService = {
       throw error;
     }
   },
-
-  /**
-   * Auto-assign the best available responder using AI routing
-   * @param {number} incidentId - The incident ID
-   * @param {Object} data - { notes }
-   */
-  smartAutoAssign: async (incidentId, data = {}) => {
-    try {
-      const response = await api.post(
-        `/incidents/${incidentId}/smart-auto-assign`,
-        data,
-      );
-      return response.data;
-    } catch (error) {
-      console.error("Error with smart auto-assign:", error);
-      throw error;
-    }
-  },
 };
 
 export default adminService;

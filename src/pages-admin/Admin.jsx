@@ -17,6 +17,8 @@ import {
   FileCheck,
 } from "lucide-react";
 import { AdminLayout } from "@/components/admin/AdminLayout";
+import { DispatchAlert } from "@/components/admin/DispatchAlert";
+import { useDispatchAlerts } from "@/hooks/useDispatchAlerts";
 
 import { useAuth } from "@/context/AuthContext";
 
@@ -203,6 +205,7 @@ const adminSections = [
 export const AdminPortal = () => {
   const [activeSection, setActiveSection] = useState(adminSections[0].id);
   const { user, logout } = useAuth();
+  const dispatchAlerts = useDispatchAlerts();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -305,6 +308,11 @@ export const AdminPortal = () => {
       personaRole={formatRole(user.role)}
       personaEmail={user.email}
       apiStatusConfig={API_STATUS_CONFIG}
+      heroBanner={
+        dispatchAlerts.length > 0 ? (
+          <DispatchAlert alerts={dispatchAlerts} />
+        ) : undefined
+      }
     >
       <Suspense fallback={<SectionLoader />}>
         <ActiveComponent />

@@ -41,11 +41,6 @@ return [
         'base_url' => env('GEMINI_API_BASE_URL', 'https://generativelanguage.googleapis.com/v1'),
     ],
 
-    'maps' => [
-        'default_latlng' => env('MAPS_DEFAULT_LATLNG', '14.599512,120.984222'),
-        'default_location_label' => env('MAPS_DEFAULT_LOCATION_LABEL', 'Fallback location (Manila HQ)'),
-    ],
-
     /*
     |--------------------------------------------------------------------------
     | Forecasting Microservice (FastAPI on Render)
@@ -63,6 +58,10 @@ return [
         'api_prefix' => env('FORECAST_API_PREFIX', '/api/v1'),
         'timeout'    => (int) env('FORECAST_API_TIMEOUT', 300),
         'enabled'    => (bool) env('FORECAST_ENABLED', true),
+    ],
+    // Shared with the scanner device (its EDGE_API_KEY) and the Node server.
+    'edge' => [
+        'key' => env('EDGE_DEVICE_API_KEY'),
     ],
     'recaptcha' => [
         'secret' => env('RECAPTCHA_SECRET_KEY'),

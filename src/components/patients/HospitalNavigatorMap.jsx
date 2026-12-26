@@ -28,7 +28,8 @@ import {
   Stethoscope,
   Target,
 } from "lucide-react";
-import { KALINGA_CONFIG } from "@/constants/mapConfig";
+import { KALINGA_CONFIG, MAP_TILES } from "@/constants/mapConfig";
+import { isOffRoute, ROUTE_REFRESH_MS, routeWait } from "@/lib/routeDistance";
 import hospitalService from "@/services/hospitalService";
 import { useBlockades } from "@/hooks/useBlockades";
 import TurnByTurnNavigation from "../responder/response-mode/TurnByTurnNavigation";
@@ -836,6 +837,7 @@ const HospitalNavigatorMap = () => {
   const [totalDurationRemaining, setTotalDurationRemaining] = useState(null);
   const [isRerouting, setIsRerouting] = useState(false);
   const mapRef = useRef(null);
+  const lastRouteRef = useRef(null);
 
   const userIcon = useMemo(() => iconFactory("blue"), []);
   const hospitalIcon = useMemo(() => iconFactory("green"), []);
@@ -893,6 +895,12 @@ const HospitalNavigatorMap = () => {
 
   const fetchRoute = useCallback(async () => {
     if (!userLocation || !selectedHospital) return;
+    lastRouteRef.current = {
+      hospitalId: selectedHospital.id,
+      blockades: normalizedBlockades,
+      start: [userLocation.lat, userLocation.lng],
+      at: Date.now(),
+    };
     setLoadingRoute(true);
     setError(null);
     const start = { lat: userLocation.lat, lng: userLocation.lng };
@@ -1014,10 +1022,22 @@ const HospitalNavigatorMap = () => {
   }, []);
 
   useEffect(() => {
-    if (selectedHospital && userLocation) {
-      fetchRoute();
-    }
-  }, [selectedHospital, userLocation, fetchRoute]);
+    if (!selectedHospital || !userLocation) return undefined;
+
+    // At once for another hospital or road block, otherwise at most every 10 seconds.
+    const last = lastRouteRef.current;
+    const isSameRoute =
+      last?.hospitalId === selectedHospital.id &&
+      last.blockades === normalizedBlockades;
+    const timer = setTimeout(
+      fetchRoute,
+      routeWait(isSameRoute ? last : null, [
+        userLocation.lat,
+        userLocation.lng,
+      ]),
+    );
+    return () => clearTimeout(timer);
+  }, [selectedHospital, userLocation, normalizedBlockades, fetchRoute]);
 
   useEffect(() => {
     if (!userLocation || !routeInstructions.length) return;
@@ -1070,28 +1090,17 @@ const HospitalNavigatorMap = () => {
 
   const checkOffRoute = useCallback(() => {
     if (!routeCoords.length || !userLocation) return false;
-
-    let minDistance = Infinity;
-    const stride = Math.max(1, Math.floor(routeCoords.length / 60));
-    for (let i = 0; i < routeCoords.length; i += stride) {
-      const [lat, lng] = routeCoords[i];
-      const distance = haversineMeters(
-        userLocation.lat,
-        userLocation.lng,
-        lat,
-        lng,
-      );
-      if (distance < minDistance) minDistance = distance;
-    }
-
-    return minDistance > 50;
+    return isOffRoute([userLocation.lat, userLocation.lng], routeCoords);
   }, [routeCoords, userLocation]);
 
   useEffect(() => {
     if (!navigationEnabled || loadingRoute || isRerouting) return;
     if (!userLocation || !selectedHospital || !routeCoords.length) return;
 
-    if (checkOffRoute()) {
+    if (
+      Date.now() - (lastRouteRef.current?.at ?? 0) >= ROUTE_REFRESH_MS &&
+      checkOffRoute()
+    ) {
       setIsRerouting(true);
       fetchRoute();
     }
@@ -1361,25 +1370,15 @@ const HospitalNavigatorMap = () => {
               zoom={13}
               minZoom={5}
               maxZoom={19}
-              className={`h-full w-full ${
+              // On phones the panel would cover the map credit, which must stay visible.
+              className={`max-lg:[&_.leaflet-bottom]:bottom-[115px]! h-full w-full ${
                 isFullscreen ? "!h-[100vh] !w-screen" : ""
               }`}
               whenCreated={(mapInstance) => {
                 mapRef.current = mapInstance;
               }}
             >
-              <TileLayer
-                url="https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png"
-                attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
-                subdomains="abcd"
-                maxZoom={19}
-              />
-              <TileLayer
-                url="https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png"
-                attribution=""
-                subdomains="abcd"
-                maxZoom={19}
-              />
+              <TileLayer {...MAP_TILES} />
 
               {currentCenter && <MapFlyTo target={currentCenter} />}
 

@@ -7,18 +7,17 @@ import {
   useRef,
   useState,
 } from "react";
-import { useNavigate } from "react-router-dom";
-import { ROUTES } from "../config/routes";
 import {
   fetchResponderIncidents,
   getCachedIncidents,
   mergeIncidentToCache,
-  assignNearestIncident,
   recordIncidentSocketReceipt,
 } from "../services/incidents";
 import { useRealtime } from "./RealtimeContext";
 import { getEchoInstance } from "../services/echo";
 import { INCIDENT_STATUS_PRIORITIES } from "../constants/incidentStatus";
+import { playAlertSound } from "../lib/alertSound";
+import { getActiveAssignment } from "../lib/incidentRules";
 import { useAuth } from "./AuthContext";
 
 const IncidentContext = createContext(null);
@@ -30,6 +29,9 @@ export const useIncidents = () => {
   }
   return context;
 };
+
+// The live channel carries every incident, so the server only lets these roles join.
+const LIVE_CHANNEL_ROLES = ["admin", "responder", "logistics"];
 
 const INITIAL_REFRESH_INTERVAL_MS = 30 * 1000; // 30 seconds fallback refresh
 
@@ -47,33 +49,8 @@ const sortIncidents = (list) => {
   });
 };
 
-const isActiveAssignment = (assignment) => {
-  if (!assignment) {
-    return false;
-  }
-
-  return !["completed", "cancelled"].includes(String(assignment.status || ""));
-};
-
-const getResponderAssignment = (incident, responderId) => {
-  if (!incident || !responderId) {
-    return null;
-  }
-
-  const assignments = Array.isArray(incident.assignments)
-    ? incident.assignments
-    : [];
-
-  return (
-    assignments.find((assignment) => {
-      const assignedResponderId = assignment?.responder?.id ?? assignment?.responder_id;
-      return assignedResponderId === responderId && isActiveAssignment(assignment);
-    }) || null
-  );
-};
-
 const getAssignmentAlertKey = (incident, responderId) => {
-  const assignment = getResponderAssignment(incident, responderId);
+  const assignment = getActiveAssignment(incident, responderId);
   if (!assignment || !incident?.id) {
     return null;
   }
@@ -88,71 +65,19 @@ const getAssignmentAlertKey = (incident, responderId) => {
 export const IncidentProvider = ({ children }) => {
   const { ensureConnected } = useRealtime();
   const { isAuthenticated, loading: authLoading, user } = useAuth();
-  const navigate = useNavigate();
 
   const [incidents, setIncidents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
   const [lastFetchedAt, setLastFetchedAt] = useState(null);
-  const [autoAssignEnabled, setAutoAssignEnabled] = useState(true);
-  const [userLocation, setUserLocation] = useState(null);
 
   const subscriptionRef = useRef(null);
   const refreshTimerRef = useRef(null);
   const incidentsRef = useRef([]);
   const lastFetchedRef = useRef(null);
-  const autoAssignInProgressRef = useRef(false);
   const knownIncidentIdsRef = useRef(new Set());
   const assignmentAlertedRef = useRef(new Set());
-
-  const playAssignmentAlert = useCallback(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-
-    try {
-      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-      if (!AudioContextClass) {
-        return;
-      }
-
-      const context = new AudioContextClass();
-      const now = context.currentTime;
-      const gainNode = context.createGain();
-      gainNode.connect(context.destination);
-
-      const scheduleTone = (frequency, startOffset, duration) => {
-        const oscillator = context.createOscillator();
-        const toneGain = context.createGain();
-
-        oscillator.type = "sine";
-        oscillator.frequency.setValueAtTime(frequency, now + startOffset);
-
-        toneGain.gain.setValueAtTime(0.0001, now + startOffset);
-        toneGain.gain.exponentialRampToValueAtTime(0.18, now + startOffset + 0.02);
-        toneGain.gain.exponentialRampToValueAtTime(
-          0.0001,
-          now + startOffset + duration,
-        );
-
-        oscillator.connect(toneGain);
-        toneGain.connect(gainNode);
-
-        oscillator.start(now + startOffset);
-        oscillator.stop(now + startOffset + duration + 0.02);
-      };
-
-      scheduleTone(880, 0, 0.14);
-      scheduleTone(1174.66, 0.18, 0.16);
-
-      window.setTimeout(() => {
-        context.close().catch(() => {});
-      }, 800);
-    } catch (error) {
-      console.warn("Unable to play assignment alert sound", error);
-    }
-  }, []);
 
   const playAssignmentAlertOnce = useCallback(
     (incident) => {
@@ -175,9 +100,9 @@ export const IncidentProvider = ({ children }) => {
         }
       }
 
-      playAssignmentAlert();
+      playAlertSound();
     },
-    [playAssignmentAlert, user?.id],
+    [user?.id],
   );
 
   const mergeIncident = useCallback((incoming) => {
@@ -294,112 +219,14 @@ export const IncidentProvider = ({ children }) => {
     };
   }, [authLoading, isAuthenticated, loadIncidents]);
 
-  // Track user geolocation for auto-assignment
-  useEffect(() => {
-    if (!isAuthenticated || !autoAssignEnabled) {
-      return;
-    }
-
-    let watchId = null;
-
-    if (navigator.geolocation) {
-      watchId = navigator.geolocation.watchPosition(
-        (position) => {
-          setUserLocation({
-            lat: position.coords.latitude,
-            lng: position.coords.longitude,
-          });
-        },
-        (error) => {
-          console.warn("Geolocation error:", error.message);
-        },
-        { enableHighAccuracy: true, maximumAge: 30000, timeout: 10000 },
-      );
-    }
-
-    return () => {
-      if (watchId !== null) {
-        navigator.geolocation.clearWatch(watchId);
-      }
-    };
-  }, [isAuthenticated, autoAssignEnabled]);
-
-  // Auto-assign nearest incident handler
-  const attemptAutoAssign = useCallback(
-    async (newIncident) => {
-      if (!autoAssignEnabled || !userLocation || !user?.id) {
-        return;
-      }
-
-      // Check if user is already assigned to an active incident
-      const userHasActiveAssignment = incidentsRef.current.some((incident) => {
-        if (["resolved", "cancelled"].includes(incident.status)) {
-          return false;
-        }
-        return incident.assignments?.some(
-          (assignment) =>
-            assignment?.responder?.id === user.id &&
-            !["completed", "cancelled"].includes(assignment.status),
-        );
-      });
-
-      if (userHasActiveAssignment) {
-        console.log(
-          "User already has an active assignment, skipping auto-assign",
-        );
-        return;
-      }
-
-      if (autoAssignInProgressRef.current) {
-        return;
-      }
-
-      autoAssignInProgressRef.current = true;
-
-      try {
-        const response = await assignNearestIncident({
-          responder_lat: userLocation.lat,
-          responder_lng: userLocation.lng,
-          responder_id: user.id,
-        });
-
-        const assignedIncident = response?.data?.incident;
-        if (assignedIncident) {
-          mergeIncident(assignedIncident);
-          playAssignmentAlertOnce(assignedIncident);
-
-          // Navigate to response mode
-          const responseModePath = ROUTES.RESPONDER.RESPONSE_MODE.replace(
-            ":incidentId",
-            assignedIncident.id,
-          );
-          navigate(responseModePath, {
-            state: { incident: assignedIncident, autoAssigned: true },
-          });
-        }
-      } catch (err) {
-        // 404 means no available incidents - not an error
-        if (err?.response?.status !== 404) {
-          console.error("Auto-assign failed:", err);
-        }
-      } finally {
-        autoAssignInProgressRef.current = false;
-      }
-    },
-    [
-      autoAssignEnabled,
-      userLocation,
-      user?.id,
-      mergeIncident,
-      navigate,
-      playAssignmentAlertOnce,
-    ],
-  );
-
   useEffect(() => {
     let isMounted = true;
 
-    if (authLoading || !isAuthenticated) {
+    if (
+      authLoading ||
+      !isAuthenticated ||
+      !LIVE_CHANNEL_ROLES.includes(user?.role)
+    ) {
       return;
     }
 
@@ -431,11 +258,11 @@ export const IncidentProvider = ({ children }) => {
             );
 
             const wasAssignedToCurrentResponder = Boolean(
-              getResponderAssignment(existingIncident, user?.id),
+              getActiveAssignment(existingIncident, user?.id),
             );
 
             const isAssignedToCurrentResponder = Boolean(
-              getResponderAssignment(incomingIncident, user?.id),
+              getActiveAssignment(incomingIncident, user?.id),
             );
 
             const isNewIncident = !knownIncidentIdsRef.current.has(
@@ -449,15 +276,6 @@ export const IncidentProvider = ({ children }) => {
 
             if (!wasAssignedToCurrentResponder && isAssignedToCurrentResponder) {
               playAssignmentAlertOnce(incomingIncident);
-            }
-
-            // Auto-assign if this is a NEW incident in "reported" status
-            if (
-              isNewIncident &&
-              incomingIncident.status === "reported" &&
-              autoAssignEnabled
-            ) {
-              attemptAutoAssign(incomingIncident);
             }
 
             const canRecordSocketTelemetry = [
@@ -527,8 +345,6 @@ export const IncidentProvider = ({ children }) => {
     isAuthenticated,
     mergeIncident,
     loadIncidents,
-    autoAssignEnabled,
-    attemptAutoAssign,
     playAssignmentAlertOnce,
     user?.id,
     user?.role,
@@ -550,9 +366,6 @@ export const IncidentProvider = ({ children }) => {
       lastFetchedAt,
       refresh: (options) => loadIncidents({ force: true, ...(options ?? {}) }),
       mergeIncident,
-      autoAssignEnabled,
-      setAutoAssignEnabled,
-      userLocation,
     }),
     [
       incidents,
@@ -562,8 +375,6 @@ export const IncidentProvider = ({ children }) => {
       lastFetchedAt,
       loadIncidents,
       mergeIncident,
-      autoAssignEnabled,
-      userLocation,
     ],
   );
 

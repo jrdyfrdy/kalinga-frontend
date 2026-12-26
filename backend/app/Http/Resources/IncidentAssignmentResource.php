@@ -21,6 +21,9 @@ class IncidentAssignmentResource extends JsonResource
             'acknowledged_at' => optional($this->acknowledged_at)?->toIso8601String(),
             'completed_at' => optional($this->completed_at)?->toIso8601String(),
             'notes' => $this->notes,
+            'last_contact_at' => optional($this->last_contact_at)?->toIso8601String(),
+            // Admins were told that this person has gone silent.
+            'out_of_contact' => $this->isOutOfContact(),
             'responder' => $this->whenLoaded('responder', function () {
                 return [
                     'id' => $this->responder->id,

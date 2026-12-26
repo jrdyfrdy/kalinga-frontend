@@ -7,6 +7,7 @@ use App\Models\Incident;
 use Illuminate\Broadcasting\InteractsWithSockets;
 use Illuminate\Broadcasting\PresenceChannel;
 use Illuminate\Contracts\Broadcasting\ShouldBroadcastNow;
+use Illuminate\Http\Request;
 use Illuminate\Queue\SerializesModels;
 
 class IncidentUpdated implements ShouldBroadcastNow
@@ -38,7 +39,8 @@ class IncidentUpdated implements ShouldBroadcastNow
     public function broadcastWith(): array
     {
         return [
-            'incident' => (new IncidentResource($this->incident))->resolve(),
+            // Everyone on the channel gets the same, so not what only the person making this change may see.
+            'incident' => (new IncidentResource($this->incident))->resolve(new Request()),
         ];
     }
 }

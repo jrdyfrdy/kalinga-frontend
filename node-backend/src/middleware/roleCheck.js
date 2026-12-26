@@ -31,7 +31,7 @@ const requireOwnerOrAdmin = (req, res, next) => {
   const targetId = req.params.id || req.params.userId;
 
   const isAdmin = ['admin', 'doh_officer'].includes(dbUser?.role);
-  const isOwner = dbUser?.id === targetId;
+  const isOwner = String(dbUser?.id) === String(targetId);
 
   if (!isAdmin && !isOwner) {
     return res.status(403).json({
@@ -43,4 +43,10 @@ const requireOwnerOrAdmin = (req, res, next) => {
   next();
 };
 
-export { requireRole, requireOwnerOrAdmin };
+/** Everyone except patients. They may see incidents and responder contact details. */
+const STAFF = ['admin', 'responder', 'logistics', 'doh_officer'];
+
+/** Roles that may see patient names and triage details. */
+const PATIENT_DATA_STAFF = ['admin', 'responder', 'doh_officer'];
+
+export { requireRole, requireOwnerOrAdmin, STAFF, PATIENT_DATA_STAFF };
